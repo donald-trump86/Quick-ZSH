@@ -387,7 +387,195 @@ case_test_consent_target_summary() {
   assert_no_gate_mutations
 }
 
+# --- configuration staging and failure cases -------------------------------
+
+config_fixture() {
+  printf 'plugins=(git docker)\nalias myalias="echo kept"\nsource "$ZSH/oh-my-zsh.sh"\n' > "$HOME/.zshrc"
+  printf 'original p10k\n' > "$HOME/.p10k.zsh"
+  cp "$HOME/.zshrc" "$CASE_ROOT/expected.zshrc"
+  cp "$HOME/.p10k.zsh" "$CASE_ROOT/expected.p10k"
+  check_configuration_targets >/dev/null
+  APPLY_PRESET=1
+  authorize_configuration >/dev/null
+  COMPONENT_STATUS=installed
+  stage_p10k() { printf 'typeset -g POWERLEVEL9K_MODE=ascii\n' > "$1"; }
+}
+
+assert_config_unchanged() {
+  cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
+}
+
+case_test_invalid_candidate_preserves_targets() {
+  config_fixture
+  declare -F prepare_configuration >/dev/null
+  CONFIG_AUTHORIZED=0
+  if prepare_configuration; then return 1; fi
+  CONFIG_AUTHORIZED=1
+  stage_p10k() { printf 'if broken\n' > "$1"; }
+  if prepare_configuration && apply_configuration; then return 1; fi
+  assert_config_unchanged
+  ! compgen -G "$HOME/.zshrc.candidate.*" >/dev/null
+  ! compgen -G "$HOME/.p10k.zsh.candidate.*" >/dev/null
+  ! compgen -G "$HOME/.zshrc.bak.*" >/dev/null
+  ! compgen -G "$HOME/.p10k.zsh.bak.*" >/dev/null
+}
+
+case_test_backup_failure_stops_all_writes() {
+  config_fixture
+  prepare_configuration
+  backup_file() {
+    [[ "$1" != "$HOME/.p10k.zsh" ]] || return 1
+    LAST_BACKUP="$(mktemp "${1}.bak.XXXXXX")"
+    cp -p "$1" "$LAST_BACKUP"
+  }
+  if apply_configuration; then return 1; fi
+  assert_config_unchanged
+  [[ "${#CONFIG_WRITTEN[@]}" -eq 0 ]]
+}
+
+case_test_partial_commit_reports_state() {
+  config_fixture
+  prepare_configuration
+  mv() { [[ "${*: -1}" != "$HOME/.p10k.zsh" ]] || return 1; command mv "$@"; }
+  local out
+  if out="$(apply_configuration 2>&1)"; then return 1; fi
+  ! cmp -s "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
+  [[ "$out" == *"$HOME/.zshrc"* && "$out" == *"$HOME/.p10k.zsh"* && "$out" == *".bak."* ]]
+}
+
+case_test_authorized_repeat_is_idempotent() {
+  config_fixture
+  prepare_configuration
+  apply_configuration
+  check_configuration_targets >/dev/null
+  authorize_configuration >/dev/null
+  prepare_configuration
+  apply_configuration
+  [[ "$(grep -c '^# >>> Quick-ZSH Components >>>' "$HOME/.zshrc")" == 1 ]]
+  grep -q 'docker' "$HOME/.zshrc"
+  grep -q 'myalias' "$HOME/.zshrc"
+  zsh -n "$HOME/.zshrc"
+  zsh -n "$HOME/.p10k.zsh"
+}
+
+case_test_keep_p10k_scope() {
+  config_fixture
+  OVERWRITE_P10K=0
+  KEEP_P10K_PASSED=1
+  prepare_configuration
+  [[ "${#CONFIG_TARGETS[@]}" -eq 1 ]]
+  apply_configuration
+  cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
+  local out
+  out="$(print_summary)"
+  [[ "$out" == *"custom appearance"* && "$out" != *"standard appearance applied"* ]]
+  rm "$HOME/.p10k.zsh"
+  check_configuration_targets >/dev/null
+  prepare_configuration
+  [[ "${#CONFIG_TARGETS[@]}" -eq 2 ]]
+  apply_configuration
+  [[ -f "$HOME/.p10k.zsh" ]]
+}
+
+case_test_existing_non_git_component_fails() {
+  mkdir "$HOME/.oh-my-zsh"
+  check_dependencies() { return 0; }
+  retry_download() { printf 'unexpected download\n' >> "$TRACE"; return 1; }
+  local out
+  if out="$(main --unattended --apply-preset --no-p10k --plugins=none 2>&1)"; then
+    printf 'empty non-Git Oh My Zsh directory was accepted\n' >&2
+    return 1
+  fi
+  [[ "$out" == *"Oh My Zsh"* && "$out" == *"installation incomplete"* && "$out" != *"Installation Complete"* ]]
+  [[ ! -s "$TRACE" && -z "$(ls -A "$HOME/.oh-my-zsh")" ]]
+  [[ ! -e "$HOME/.zshrc" && ! -e "$HOME/.p10k.zsh" ]]
+}
+
+case_test_read_only_zshrc_mode_preserved() {
+  config_fixture
+  chmod 0400 "$HOME/.zshrc"
+  prepare_configuration
+  [[ "$(stat -f %Lp "$HOME/.zshrc" 2>/dev/null || stat -c %a "$HOME/.zshrc")" == 400 ]]
+  [[ "$(stat -f %Lp "${CONFIG_CANDIDATES[0]}" 2>/dev/null || stat -c %a "${CONFIG_CANDIDATES[0]}")" == 400 ]]
+  apply_configuration
+  [[ "$(stat -f %Lp "$HOME/.zshrc" 2>/dev/null || stat -c %a "$HOME/.zshrc")" == 400 ]]
+  grep -q 'myalias' "$HOME/.zshrc"
+  local backup="${CONFIG_BACKUPS[0]}"
+  [[ -f "$backup" && "$(stat -f %Lp "$backup" 2>/dev/null || stat -c %a "$backup")" == 400 ]]
+  cmp "$CASE_ROOT/expected.zshrc" "$backup"
+}
+
+case_test_font_status_and_summary() {
+  CONFIG_STATUS=applied
+  COMPONENT_STATUS=installed
+  CONFIG_TARGETS=("$HOME/.zshrc")
+  CONFIG_BACKUPS=("")
+  INSTALL_FONT=1
+  fc-cache() { return 0; }
+  download_file() { printf 'font fixture\n' > "$2"; }
+  install_fonts
+  [[ "$FONT_STATUS" == installed ]]
+  local out
+  out="$(print_summary)"
+  [[ "$out" == *"Installation Complete"* && "$out" == *"[OK] MesloLGS NF Fonts"* ]]
+  download_file() { return 1; }
+  if install_fonts; then return 1; fi
+  [[ "$FONT_STATUS" == failed ]]
+  if out="$(print_summary)"; then return 1; fi
+  [[ "$out" == *"installation incomplete"* && "$out" == *"[NOT COMPLETE] MesloLGS NF Fonts"* && "$out" != *"Installation Complete"* ]]
+  [[ "$COMPONENT_STATUS" == installed && "$CONFIG_STATUS" == applied ]]
+
+  # Exercise the real main failure path without installing components or fonts.
+  check_dependencies() { return 0; }
+  install_oh_my_zsh() { return 0; }
+  install_themes_and_plugins() { return 0; }
+  prepare_configuration() { CONFIG_STATUS=staged; return 0; }
+  apply_configuration() { CONFIG_STATUS=applied; return 0; }
+  if out="$(main --unattended --with-font --no-p10k --plugins=none 2>&1)"; then return 1; fi
+  [[ "$out" == *"configuration applied, components installed"* && "$out" == *"[NOT COMPLETE] MesloLGS NF Fonts"* && "$out" != *"Installation Complete"* ]]
+}
+
+case_test_download_failure_status() {
+  config_fixture
+  local out
+  download_file() { printf '%s\n' download >> "$TRACE"; return 1; }
+  # Force a remote preset source without touching the real network.
+  stage_p10k() { download_file https://invalid.example/preset "$1"; }
+  if out="$(prepare_configuration && apply_configuration && print_summary 2>&1)"; then return 1; fi
+  [[ "$out" != *"Installation Complete"* ]]
+  [[ -s "$TRACE" ]]
+  assert_config_unchanged
+  retry_download() { return 1; }
+  if clone_or_update remote "$CASE_ROOT/missing" fixture; then return 1; fi
+  mkdir -p "$CASE_ROOT/existing/.git"
+  git() {
+    case "$*" in
+      *symbolic-ref*) printf 'main\n' ;;
+      *config*) printf 'origin\n' ;;
+      *get-url*) printf 'https://example.invalid/repo\n' ;;
+      *merge*) return 1 ;;
+    esac
+  }
+  if clone_or_update remote "$CASE_ROOT/existing" fixture; then return 1; fi
+  retry_download() { return 0; }
+  if clone_or_update remote "$CASE_ROOT/existing" fixture; then return 1; fi
+}
+
 # --- dispatch --------------------------------------------------------------
+
+run_config() {
+  run_case test_invalid_candidate_preserves_targets
+  run_case test_backup_failure_stops_all_writes
+  run_case test_partial_commit_reports_state
+  run_case test_authorized_repeat_is_idempotent
+  run_case test_keep_p10k_scope
+  run_case test_existing_non_git_component_fails
+  run_case test_read_only_zshrc_mode_preserved
+  run_case test_font_status_and_summary
+  run_case test_download_failure_status
+}
 
 run_gate() {
   run_case test_default_flags
@@ -404,6 +592,7 @@ main() {
   if [[ "${1:-}" == "__case__" ]]; then
     new_case "$2"
     load_installer
+    trap 'cleanup_temporary; rm -rf -- "$CASE_ROOT"' EXIT
     "case_$2"
     return 0
   fi
@@ -412,7 +601,10 @@ main() {
     gate)
       run_gate
       ;;
-    config|appearance|shell|all)
+    config)
+      run_config
+      ;;
+    appearance|shell|all)
       printf 'group "%s" is not implemented yet.\n' "$group" >&2
       exit 1
       ;;

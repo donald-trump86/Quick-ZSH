@@ -39,6 +39,13 @@ PRESET=plain
 APPLY_PRESET=0
 CHSH_REQUESTED=0
 CONFIG_AUTHORIZED=0
+CONFIG_CANDIDATES=()
+CONFIG_BACKUPS=()
+CONFIG_WRITTEN=()
+CONFIG_STATUS=not-applied
+COMPONENT_STATUS=not-started
+FONT_STATUS=not-started
+CUSTOM_APPEARANCE=0
 
 # Track explicit p10k overwrite choices so conflicting flags can be rejected.
 KEEP_P10K_PASSED=0
@@ -811,8 +818,8 @@ install_oh_my_zsh() {
   [[ -e "$zsh_dir" ]] || new_install=1
   clone_or_update "${REMOTE:-https://github.com/${REPO:-ohmyzsh/ohmyzsh}.git}" "$zsh_dir" "Oh My Zsh" "${BRANCH:-master}" || return 1
   if [[ "$new_install" == "1" ]]; then
-    git -C "$zsh_dir" config oh-my-zsh.remote origin
-    git -C "$zsh_dir" config oh-my-zsh.branch "${BRANCH:-master}"
+    git -C "$zsh_dir" config oh-my-zsh.remote origin || return 1
+    git -C "$zsh_dir" config oh-my-zsh.branch "${BRANCH:-master}" || return 1
   fi
 }
 
@@ -849,15 +856,21 @@ clone_or_update() {
        remote_url="$(git -C "$dest_dir" remote get-url "$remote")"; then
       # Retry only the fetch; local merge conflicts should not trigger a source switch.
       if retry_download "$remote_url" fetch_repository "$dest_dir" "$remote" "$remote_url"; then
-        git -C "$dest_dir" merge --quiet --ff-only '@{upstream}' || log_warn "Could not fast-forward $desc; keeping local changes."
+        if ! git -C "$dest_dir" merge --quiet --ff-only '@{upstream}'; then
+          log_error "Could not fast-forward $desc; keeping existing version."
+          return 1
+        fi
       else
-        log_warn "Could not download updates for $desc; keeping existing version."
+        log_error "Could not download updates for $desc; keeping existing version."
+        return 1
       fi
     else
-      log_warn "No tracked remote branch for $desc; keeping existing version."
+      log_error "No tracked remote branch for $desc; keeping existing version."
+      return 1
     fi
   elif [[ -d "$dest_dir" ]]; then
-    log_info "$desc directory exists at $dest_dir."
+    log_error "$desc directory exists but is not a Git checkout: $dest_dir"
+    return 1
   else
     log_info "Installing $desc..."
     mkdir -p "$(dirname "$dest_dir")" || return 1
@@ -886,7 +899,7 @@ install_themes_and_plugins() {
     clone_or_update \
       "https://github.com/romkatv/powerlevel10k.git" \
       "$zsh_custom/themes/powerlevel10k" \
-      "Powerlevel10k Theme"
+      "Powerlevel10k Theme" || return 1
   else
     log_info "Powerlevel10k theme installation skipped."
   fi
@@ -896,7 +909,7 @@ install_themes_and_plugins() {
     clone_or_update \
       "https://github.com/zsh-users/zsh-autosuggestions.git" \
       "$zsh_custom/plugins/zsh-autosuggestions" \
-      "zsh-autosuggestions"
+      "zsh-autosuggestions" || return 1
   else
     log_info "zsh-autosuggestions plugin skipped."
   fi
@@ -906,7 +919,7 @@ install_themes_and_plugins() {
     clone_or_update \
       "https://github.com/zsh-users/zsh-syntax-highlighting.git" \
       "$zsh_custom/plugins/zsh-syntax-highlighting" \
-      "zsh-syntax-highlighting"
+      "zsh-syntax-highlighting" || return 1
   else
     log_info "zsh-syntax-highlighting plugin skipped."
   fi
@@ -916,7 +929,7 @@ install_themes_and_plugins() {
     clone_or_update \
       "https://github.com/zsh-users/zsh-completions.git" \
       "$zsh_custom/plugins/zsh-completions" \
-      "zsh-completions"
+      "zsh-completions" || return 1
   else
     log_info "zsh-completions plugin skipped."
   fi
@@ -925,12 +938,9 @@ install_themes_and_plugins() {
 # ------------------------------------------------------------------------------
 # Configuration File (~/.zshrc) Management
 # ------------------------------------------------------------------------------
-configure_zshrc() {
-  log_step "Configuring $HOME/.zshrc..."
-  local zshrc="$HOME/.zshrc" zsh_dir="${ZSH:-$HOME/.oh-my-zsh}"
+render_zshrc() {
+  local destination="$1" zshrc="$HOME/.zshrc" zsh_dir="${ZSH:-$HOME/.oh-my-zsh}"
   local input="$zshrc" staging
-  backup_file "$zshrc" || return 1
-  BACKUP_ZSHRC="$LAST_BACKUP"
   if [[ ! -f "$input" ]]; then
     input="$zsh_dir/templates/zshrc.zsh-template"
     [[ -f "$input" ]] || input=/dev/null
@@ -1020,54 +1030,131 @@ EOF
     return 1
   fi
   if [[ -f "$zshrc" ]]; then
-    cp -p "$zshrc" "$staging/final" || return 1
-    cat "$staging/result" > "$staging/final" || return 1
+    local mode
+    mode="$(stat -c %a "$zshrc" 2>/dev/null || stat -f %Lp "$zshrc")" || return 1
+    cp -p "$zshrc" "$destination" || return 1
+    chmod u+w "$destination" || return 1
+    if ! cat "$staging/result" > "$destination"; then
+      chmod "$mode" "$destination" || true
+      return 1
+    fi
+    chmod "$mode" "$destination" || return 1
   else
-    mv "$staging/result" "$staging/final" || return 1
+    cat "$staging/result" > "$destination" || return 1
   fi
-  mv "$staging/final" "$zshrc" || return 1
-  rm -rf "$staging"
-  log_success "$zshrc updated; custom plugins and user configuration retained."
+  rm -rf "$staging" || return 1
+  zsh -n "$destination" || { log_error "Invalid rendered configuration: $destination"; return 1; }
 }
 
 # ------------------------------------------------------------------------------
 # Powerlevel10k Configuration (~/.p10k.zsh) Management
 # ------------------------------------------------------------------------------
-configure_p10k() {
-  [[ "$ENABLE_P10K" == "1" ]] || return 0
-  local target_p10k="$HOME/.p10k.zsh" script_dir="" temporary
-  local overwrite="${OVERWRITE_P10K:-0}"
-  if [[ -f "$target_p10k" ]]; then
-    if [[ -z "$OVERWRITE_P10K" && -n "$TTY_INPUT" ]]; then
-      prompt_yes_no overwrite "Replace your existing .p10k.zsh with the bundled preset? A backup will be kept." 0
-    fi
-    if [[ "$overwrite" != "1" ]]; then
-      log_info "Keeping existing $target_p10k."
-      return 0
-    fi
+stage_p10k() {
+  local destination="$1" script_dir="" source_name
+  case "$PRESET" in
+    plain) source_name=.p10k-plain.zsh ;;
+    pretty) source_name=.p10k.zsh ;;
+    *) log_error "Unknown preset: $PRESET"; return 1 ;;
+  esac
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
   fi
+  if [[ -n "$script_dir" && -f "$script_dir/$source_name" ]]; then
+    cp "$script_dir/$source_name" "$destination" || return 1
+  elif ! download_file "https://raw.githubusercontent.com/donald-trump86/Quick-ZSH/main/$source_name" "$destination"; then
+    log_error "Could not fetch $PRESET preset; configuration was not applied."
+    return 1
+  fi
+  zsh -n "$destination" || { log_error "Invalid $PRESET preset; configuration was not applied."; return 1; }
+}
 
-  log_step "Deploying Powerlevel10k configuration ($target_p10k)..."
-  if [[ -n "${BASH_SOURCE[0]:-}" ]] && [[ -f "${BASH_SOURCE[0]}" ]]; then
-    script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+discard_configuration_candidates() {
+  if [[ ${#CONFIG_CANDIDATES[@]} -gt 0 ]]; then
+    rm -f -- "${CONFIG_CANDIDATES[@]}"
   fi
-  temporary="$(mktemp "${target_p10k}.preset.XXXXXX")" || return 1
-  TEMPORARY_PATHS+=("$temporary")
-  if [[ -n "$script_dir" && -f "$script_dir/.p10k.zsh" ]]; then
-    cp "$script_dir/.p10k.zsh" "$temporary" || return 1
-  elif ! download_file "https://raw.githubusercontent.com/donald-trump86/Quick-ZSH/main/.p10k.zsh" "$temporary"; then
-    rm -f "$temporary"
-    log_warn "Could not fetch the preset; existing configuration was not changed. Run 'p10k configure' later."
-    return 0
+}
+
+prepare_configuration() {
+  if [[ "$CONFIG_AUTHORIZED" != "1" ]]; then
+    log_error "Configuration was not authorized."
+    return 1
   fi
-  if ! zsh -n "$temporary"; then
-    rm -f "$temporary"
-    log_warn "Preset has a syntax error; existing configuration was not changed."
-    return 0
+  CONFIG_CANDIDATES=()
+  CONFIG_BACKUPS=()
+  CONFIG_WRITTEN=()
+  CONFIG_STATUS=not-applied
+  CUSTOM_APPEARANCE=0
+  local target candidate
+  local planned=("${CONFIG_TARGETS[@]}")
+  CONFIG_TARGETS=()
+  for target in "${planned[@]}"; do
+    if [[ "$target" == "$HOME/.p10k.zsh" && -f "$target" && "${OVERWRITE_P10K:-1}" == 0 ]]; then
+      CUSTOM_APPEARANCE=1
+      log_info "Keeping existing custom appearance: $target"
+      continue
+    fi
+    # Allocate beside the destination so each individual replacement is atomic.
+    candidate="$(mktemp "${target}.candidate.XXXXXX")" || { discard_configuration_candidates; return 1; }
+    TEMPORARY_PATHS+=("$candidate")
+    CONFIG_TARGETS+=("$target")
+    CONFIG_CANDIDATES+=("$candidate")
+    if [[ "$target" == "$HOME/.zshrc" ]]; then
+      render_zshrc "$candidate" || { log_error "Configuration candidate failed; targets unchanged."; discard_configuration_candidates; return 1; }
+    else
+      stage_p10k "$candidate" || { log_error "Preset candidate failed; targets unchanged."; discard_configuration_candidates; return 1; }
+    fi
+  done
+  for candidate in "${CONFIG_CANDIDATES[@]}"; do
+    zsh -n "$candidate" || { log_error "Invalid configuration candidate: $candidate; targets unchanged."; discard_configuration_candidates; return 1; }
+  done
+  CONFIG_STATUS=staged
+}
+
+apply_configuration() {
+  if [[ "$CONFIG_AUTHORIZED" != 1 || "$CONFIG_STATUS" != staged ]]; then
+    log_error "No authorized, validated configuration to apply."
+    return 1
   fi
-  backup_file "$target_p10k" || return 1
-  mv "$temporary" "$target_p10k" || return 1
-  log_success "Powerlevel10k preset deployed successfully."
+  CONFIG_BACKUPS=()
+  CONFIG_WRITTEN=()
+  local target index backup candidate
+  for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
+    target="${CONFIG_TARGETS[index]}"
+    if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
+      log_error "Target is no longer a regular file: $target"
+      CONFIG_STATUS=failed
+      return 1
+    fi
+    backup=""
+    if [[ -f "$target" ]]; then
+      if ! backup_file "$target"; then
+        log_error "Could not back up $target; no configuration was replaced."
+        CONFIG_STATUS=failed
+        return 1
+      fi
+      backup="$LAST_BACKUP"
+    fi
+    CONFIG_BACKUPS+=("$backup")
+  done
+  for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
+    target="${CONFIG_TARGETS[index]}"
+    candidate="${CONFIG_CANDIDATES[index]}"
+    if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]] || ! mv -f "$candidate" "$target"; then
+      CONFIG_STATUS=failed
+      log_error "Configuration replacement failed for $target."
+      local written
+      for written in "${CONFIG_WRITTEN[@]}"; do log_error "Written: $written"; done
+      for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
+        target="${CONFIG_TARGETS[index]}"
+        if [[ ${CONFIG_WRITTEN[*]} != *"$target"* ]]; then log_error "Not written: $target"; fi
+        backup="${CONFIG_BACKUPS[index]}"
+        [[ -z "$backup" ]] || log_error "Restore $target from $backup if needed."
+      done
+      return 1
+    fi
+    CONFIG_WRITTEN+=("$target")
+  done
+  CONFIG_STATUS=applied
 }
 
 # ------------------------------------------------------------------------------
@@ -1075,10 +1162,12 @@ configure_p10k() {
 # ------------------------------------------------------------------------------
 install_fonts() {
   if [[ "$INSTALL_FONT" != "1" ]]; then
+    FONT_STATUS=skipped
     log_info "MesloLGS NF fonts installation skipped."
     return 0
   fi
 
+  FONT_STATUS=failed
   log_step "Downloading and installing MesloLGS NF fonts..."
 
   local font_dir
@@ -1088,7 +1177,7 @@ install_fonts() {
     font_dir="$HOME/.local/share/fonts"
   fi
 
-  mkdir -p "$font_dir"
+  mkdir -p "$font_dir" || { log_error "Could not create font directory: $font_dir"; return 1; }
 
   local font_files=(
     "MesloLGS NF Regular.ttf"
@@ -1105,7 +1194,7 @@ install_fonts() {
     local dest_path="${font_dir}/${font}"
 
     log_info "Downloading ${font}..."
-    download_file "$raw_url" "$dest_path"
+    download_file "$raw_url" "$dest_path" || { log_error "Font download failed: $font"; return 1; }
   done
 
   # Refresh font cache on Linux if fc-cache exists
@@ -1114,6 +1203,7 @@ install_fonts() {
     fc-cache -f "$font_dir" >/dev/null 2>&1 || true
   fi
 
+  FONT_STATUS=installed
   log_success "MesloLGS NF fonts installed in $font_dir."
 }
 
@@ -1122,11 +1212,15 @@ install_fonts() {
 # ------------------------------------------------------------------------------
 print_summary() {
   printf "\n"
-  printf "${GREEN}${BOLD}╔═══════════════════════════════════════════════════════════════╗${RESET}\n"
-  printf "${GREEN}${BOLD}║                Quick-ZSH Installation Complete!               ║${RESET}\n"
-  printf "${GREEN}${BOLD}╚═══════════════════════════════════════════════════════════════╝${RESET}\n"
+  if [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && ( "$INSTALL_FONT" != 1 || "$FONT_STATUS" == installed ) ]]; then
+    printf "${GREEN}${BOLD}Quick-ZSH Installation Complete!${RESET}\n"
+  else
+    printf 'Quick-ZSH installation incomplete: configuration %s, components %s.\n' "$CONFIG_STATUS" "$COMPONENT_STATUS"
+    printf 'Components may already have been updated; inspect the messages above before retrying.\n'
+  fi
   printf "\n"
-  printf " ${BOLD}Summary of installed components:${RESET}\n"
+  if [[ "$COMPONENT_STATUS" == installed ]]; then
+    printf " ${BOLD}Installed components:${RESET}\n"
   printf "  ${GREEN}[OK]${RESET} Zsh (Shell)\n"
   printf "  ${GREEN}[OK]${RESET} Oh My Zsh framework\n"
   if [[ "$ENABLE_P10K" == "1" ]]; then
@@ -1149,25 +1243,46 @@ print_summary() {
   else
     printf "  ${DIM}[SKIP]${RESET} zsh-completions (Skipped)\n"
   fi
-  if [[ "$INSTALL_FONT" == "1" ]]; then
+  if [[ "$INSTALL_FONT" == "1" && "$FONT_STATUS" == installed ]]; then
     printf "  ${GREEN}[OK]${RESET} MesloLGS NF Fonts\n"
+  elif [[ "$INSTALL_FONT" == "1" ]]; then
+    printf "  [NOT COMPLETE] MesloLGS NF Fonts\n"
   else
     printf "  ${DIM}[SKIP]${RESET} MesloLGS NF Fonts (Skipped)\n"
+  fi
   fi
   printf "\n"
   printf " ${BOLD}Next Steps & Tips:${RESET}\n"
   printf "  The login shell was not changed. Run zsh to start it manually.\n"
   printf "  Decide for yourself whether to run: chsh -s \"\$(command -v zsh)\"\n"
-  if [[ "$ENABLE_P10K" == "1" ]]; then
+  if [[ "$ENABLE_P10K" == "1" && "$CONFIG_STATUS" == applied ]]; then
     printf "  1. To re-configure Powerlevel10k styles at any time, run:\n"
     printf "     ${CYAN}${BOLD}p10k configure${RESET}\n\n"
   fi
-  if [[ "$INSTALL_FONT" == "1" ]]; then
+  if [[ "$FONT_STATUS" == installed ]]; then
     printf "  2. Set your terminal font to ${BOLD}MesloLGS NF${RESET} to ensure all icons display correctly.\n\n"
+  elif [[ "$FONT_STATUS" == failed ]]; then
+    printf '  Requested font installation failed or is incomplete; retry before selecting the font.\n'
   fi
-  if [[ -n "$BACKUP_ZSHRC" ]]; then
-    printf " ${DIM}Note: Your previous configuration was backed up to: %s${RESET}\n\n" "$BACKUP_ZSHRC"
+  if [[ "$CONFIG_STATUS" == applied ]]; then
+    printf ' Configuration written:\n'
+  elif [[ "${#CONFIG_WRITTEN[@]}" -gt 0 ]]; then
+    printf ' Configuration partially written:\n'
+  else
+    printf ' No configuration files were applied.\n'
   fi
+  local target backup index
+  for target in "${CONFIG_WRITTEN[@]}"; do printf '  written: %s\n' "$target"; done
+  for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
+    backup="${CONFIG_BACKUPS[index]:-}"
+    [[ -z "$backup" ]] || printf '  backup: %s -> %s\n' "${CONFIG_TARGETS[index]}" "$backup"
+  done
+  if [[ "$CUSTOM_APPEARANCE" == 1 ]]; then
+    printf ' Existing custom appearance retained; standard appearance was not applied.\n'
+  elif [[ "$CONFIG_STATUS" == applied && "$ENABLE_P10K" == 1 ]]; then
+    printf ' %s standard appearance applied.\n' "$PRESET"
+  fi
+  [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && ( "$INSTALL_FONT" != 1 || "$FONT_STATUS" == installed ) ]]
 }
 
 # ------------------------------------------------------------------------------
@@ -1204,11 +1319,21 @@ main() {
     log_error "Changing the login shell will be available in a later version; it was not changed."
     return 1
   fi
-  install_oh_my_zsh
-  install_themes_and_plugins
-  configure_zshrc
-  configure_p10k
-  install_fonts
+  if ! install_oh_my_zsh || ! install_themes_and_plugins; then
+    COMPONENT_STATUS=failed
+    log_error "Component installation/update failed; existing configuration was not changed."
+    print_summary || true
+    return 1
+  fi
+  COMPONENT_STATUS=installed
+  if ! prepare_configuration || ! apply_configuration; then
+    print_summary || true
+    return 1
+  fi
+  if ! install_fonts; then
+    print_summary || true
+    return 1
+  fi
   print_summary
 }
 

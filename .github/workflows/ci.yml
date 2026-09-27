@@ -49,10 +49,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v5
 
-      - name: Verify Installer Contract Gate
+      - name: Verify Installer Configuration Contracts
         shell: bash
         run: |
           bash tests/installer-contracts.sh gate
+          bash tests/installer-contracts.sh config
 
       - name: Run Installer (First Run)
         shell: bash
