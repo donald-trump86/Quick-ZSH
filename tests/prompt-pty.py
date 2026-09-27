@@ -185,8 +185,15 @@ def main(mode):
         git("commit", "-qm", "fixture", cwd=unicode_dir)
 
         with Shell() as shell:
-            loaded = shell.run('print -r -- "__QZ_LOAD__:${+functions[p10k]}:${+widgets[autosuggest-accept]}:${+functions[_zsh_highlight]}:${+functions[compdef]}:${+functions[_comps]}"')
-            if "__QZ_LOAD__:1:1:1:1:1" not in loaded:
+            # `_comps` is an array populated by compinit, not a function; the
+            # meaningful check is that the completion system is initialised and
+            # that zsh-completions' fpath entry from .zshrc is present.
+            loaded = shell.run(
+                'print -r -- "__QZ_LOAD__:${+functions[p10k]}:${+widgets[autosuggest-accept]}'
+                ':${+functions[_zsh_highlight]}:${+functions[compdef]}:${+_comps}'
+                ':$(( ${fpath[(Ie)${ZSH_CUSTOM:-$ZSH/custom}/plugins/zsh-completions/src]} > 0 ))"'
+            )
+            if "__QZ_LOAD__:1:1:1:1:1:1" not in loaded:
                 raise AssertionError(f"Theme/plugins/ZLE/completion not loaded: {loaded!r}")
             ordinary_prompt = shell.run("cd -- " + shlex.quote(str(ordinary)))
             if "ordinary" not in ordinary_prompt:
