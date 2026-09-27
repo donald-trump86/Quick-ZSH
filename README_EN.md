@@ -81,7 +81,7 @@ Then select a profile:
 | `2` Pretty | Powerlevel10k Rainbow + all three plugins | Skip by default; optional independently |
 | `3` Custom | Choose individually | Choose individually |
 
-Custom setup enables the theme and plugins by default; font installation is off by default but can be enabled with `--with-font`. Custom mode re-prompts every option and therefore ignores `INSTALL_FONT` from the environment; only the interactive Plain/Pretty choices retain an environment value that was already set. Invalid input prompts again, and closed input cancels installation. If any target configuration exists, the installer first lists targets and possible component updates and asks for permission (default no); refusal exits nonzero before downloads.
+Custom setup enables the theme and plugins by default. In custom mode the font is decided **only** by the answer to that question: it is installed when you answer `y`. Both `--with-font` and `INSTALL_FONT` from the environment are overwritten by the custom menu; only the interactive Plain/Pretty choices retain an environment value that was already set. Invalid input prompts again, and closed input cancels installation. If any target configuration exists, the installer first lists targets and possible component updates and asks for permission (default no); refusal exits nonzero before downloads.
 
 Existing options remain available for scripts and CI:
 
@@ -199,7 +199,7 @@ The installer never invokes a package manager; missing dependencies produce admi
 
 ## Configuration and backups
 
-Only after consent for existing targets does the installer download or update component repositories, prepare configuration, and write targets; repeated runs still require consent. It creates separate `.bak.YYYYMMDD_HHMMSS.XXXXXX` file backups before modifying an existing `~/.zshrc` or replacing `~/.p10k.zsh`. The suffix prevents same-second collisions; only backups with that timestamped, suffixed name are listed for restore. These file-level backups are **not** whole-system rollback and do not undo repository updates or guarantee atomic replacement across both files. If part of an installation fails, inspect its status and restore affected files individually.
+Only after consent for existing targets does the installer download or update component repositories, prepare configuration, and write targets; repeated runs still require consent. It creates separate `.bak.YYYYMMDD_HHMMSS.XXXXXX` file backups before modifying an existing `~/.zshrc` or replacing `~/.p10k.zsh`. The suffix prevents same-second collisions. The restore list matches `~/.zshrc.bak.*` and `~/.p10k.zsh.bak.*`, so older dot-suffixed backups are still recognized; a suffix-less `.zshrc.bak` is not listed. These file-level backups are **not** whole-system rollback and do not undo repository updates or guarantee atomic replacement across both files. If part of an installation fails, inspect its status and restore affected files individually.
 
 Existing plugin declarations, comments, aliases, and other user configuration are retained. A managed component block before Oh My Zsh initialization merges the built-in `git` and selected plugins into your list and removes duplicates. For example, `docker` and `kubectl` remain enabled if you already have `plugins=(git docker kubectl)`. Disabling autosuggestions only removes `zsh-autosuggestions` from the final loaded list. `--plugins=none` disables the three optional plugins provided by this project while retaining custom plugins. Disabling a component does not delete downloaded directories.
 
