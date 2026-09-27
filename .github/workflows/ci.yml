@@ -17,7 +17,7 @@ jobs:
 
       - name: Run ShellCheck
         run: |
-          shellcheck --severity=warning install.sh
+          shellcheck --severity=warning install.sh tests/installer-contracts.sh
 
   matrix-test:
     name: Test on ${{ matrix.os }}
@@ -28,15 +28,15 @@ jobs:
       matrix:
         include:
           - os: "ubuntu:latest"
-            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates"
+            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh"
           - os: "debian:latest"
-            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates"
+            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh"
           - os: "archlinux:latest"
-            setup: "pacman -Sy --noconfirm git curl sudo which ca-certificates diffutils"
+            setup: "pacman -Sy --noconfirm git curl sudo which ca-certificates diffutils zsh"
           - os: "fedora:latest"
-            setup: "dnf install -y git curl sudo which ca-certificates diffutils"
+            setup: "dnf install -y git curl sudo which ca-certificates diffutils zsh"
           - os: "alpine:latest"
-            setup: "apk update && apk add --no-cache bash curl git sudo shadow ca-certificates"
+            setup: "apk update && apk add --no-cache bash curl git sudo shadow ca-certificates zsh"
 
     container:
       image: ${{ matrix.os }}
@@ -49,10 +49,15 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v5
 
+      - name: Verify Installer Contract Gate
+        shell: bash
+        run: |
+          bash tests/installer-contracts.sh gate
+
       - name: Run Installer (First Run)
         shell: bash
         run: |
-          ./install.sh --unattended --with-font
+          ./install.sh --unattended --preset=pretty --with-font
 
       - name: Verify Components & File Structure
         shell: bash
@@ -91,7 +96,7 @@ jobs:
           sed -i 's/^plugins=(git)$/plugins=(git docker)/' "$HOME/.zshrc"
           printf '\n# User custom prompt settings\n' >> "$HOME/.p10k.zsh"
           cp "$HOME/.p10k.zsh" /tmp/quick-zsh-expected-p10k.zsh
-          ./install.sh --unattended --with-font
+          ./install.sh --unattended --apply-preset --preset=pretty --with-font
           zsh -n "$HOME/.zshrc"
           zsh -n "$HOME/.p10k.zsh"
           cmp /tmp/quick-zsh-expected-p10k.zsh "$HOME/.p10k.zsh"
