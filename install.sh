@@ -1238,7 +1238,7 @@ change_default_shell() {
   account="$(getent passwd "$username" 2>/dev/null || id -P "$username" 2>/dev/null)" || { log_error 'Cannot read the current user login shell; change it manually.'; return 1; }
   current_shell="${account##*:}"
   [[ -n "$current_shell" ]] || { log_error 'Current login shell is unknown; change it manually.'; return 1; }
-  if [[ "${current_shell##*/}" == zsh ]]; then
+  if [[ "$current_shell" == "$zsh_bin" ]]; then
     SHELL_CHANGE_STATUS=already-zsh
     log_info 'Current user already has Zsh as the login shell.'
     return 0

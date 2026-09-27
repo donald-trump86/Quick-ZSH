@@ -880,6 +880,22 @@ assert_no_privileged_shell_change() {
   [[ "$(< "$TRACE")" != *'/etc/shells'* ]]
 }
 
+case_test_shell_login_path_match() {
+  shell_fixture
+  CHSH_REQUESTED=1
+  SHELL_TEST_LOGIN="$CASE_ROOT/bin/zsh"
+  change_default_shell > "$CASE_ROOT/output" 2>&1
+  [[ "$SHELL_CHANGE_STATUS" == already-zsh && ! -s "$TRACE" ]]
+
+  SHELL_TEST_LOGIN=/usr/bin/zsh
+  TTY_INPUT="$CASE_ROOT/terminal"
+  change_default_shell > "$CASE_ROOT/output" 2>&1
+  [[ "$SHELL_CHANGE_STATUS" == changed ]]
+  [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
+  [[ "$(< "$CASE_ROOT/output")" != *'already has Zsh'* ]]
+  assert_no_privileged_shell_change
+}
+
 case_test_shell_switch_outcomes() {
   shell_fixture
   CHSH_REQUESTED=0
@@ -887,7 +903,7 @@ case_test_shell_switch_outcomes() {
   [[ "$SHELL_CHANGE_STATUS" == unchanged && ! -s "$TRACE" && ! -s "$PROBES" ]]
 
   CHSH_REQUESTED=1
-  SHELL_TEST_LOGIN=/usr/bin/zsh
+  SHELL_TEST_LOGIN="$CASE_ROOT/bin/zsh"
   change_default_shell
   [[ "$SHELL_CHANGE_STATUS" == already-zsh && ! -s "$TRACE" ]]
   [[ "$(< "$PROBES")" != *allow:* ]]
@@ -982,7 +998,7 @@ case_test_shell_main_summary() {
   [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
   assert_no_privileged_shell_change
 
-  SHELL_TEST_LOGIN=/bin/zsh
+  SHELL_TEST_LOGIN="$CASE_ROOT/bin/zsh"
   : > "$TRACE"
   status=0
   main --chsh --apply-preset --no-p10k --plugins=none > "$CASE_ROOT/output" 2>&1 || status=$?
@@ -992,6 +1008,7 @@ case_test_shell_main_summary() {
 }
 
 run_shell() {
+  run_case test_shell_login_path_match
   run_case test_shell_switch_outcomes
   run_case test_shell_main_summary
 }
