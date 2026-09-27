@@ -619,6 +619,28 @@ case_test_default_and_pretty_menu() {
   ( PRESET=plain; parse_args --all; [[ "$PRESET" == plain && "$INSTALL_FONT" == 1 ]] )
 }
 
+case_test_environment_font_menu() {
+  # Load defaults from a fresh environment, then exercise both profile choices
+  # without running main() or touching anything outside the isolated HOME.
+  local choice
+  for choice in 1 2; do
+    printf '%s\n' "$choice" > "$CASE_ROOT/answer"
+    env INSTALL_FONT=1 HOME="$CASE_HOME" bash -euo pipefail -c '
+      source <(sed '\''$d'\'' "$1")
+      parse_args
+      TTY_INPUT="$2"
+      interactive_menu >/dev/null
+      [[ "$INSTALL_FONT" == 1 ]]
+      if [[ "$3" == 1 ]]; then
+        [[ "$PRESET" == plain ]]
+      else
+        [[ "$PRESET" == pretty ]]
+      fi
+    ' -- "$INSTALLER" "$CASE_ROOT/answer" "$choice"
+  done
+  [[ -z "$(ls -A "$CASE_HOME")" ]]
+}
+
 case_test_preset_sources() {
   local checkout="$CASE_ROOT/checkout" target="$CASE_ROOT/preset" preset
   mkdir -p "$checkout"
@@ -705,34 +727,54 @@ case_test_plain_preset_is_ascii() {
   zsh -n "$file"
 }
 
-case_test_plain_preset_renders_ascii() {
-  local icons_file="$CASE_ROOT/icons.zsh" file="$REPO_ROOT/.p10k-plain.zsh"
-  # P10k is not installed when CI runs contracts. Fetch only upstream icon
-  # definitions into the isolated case; never install or source a user's theme.
-  curl -fsSL --connect-timeout 10 --max-time 40 \
-    https://raw.githubusercontent.com/romkatv/powerlevel10k/master/internal/icons.zsh -o "$icons_file"
+case_test_plain_preset_local_ascii_expansions() {
+  # Offline Task 3 check of the actual local preset, not upstream icons or a
+  # complete prompt render (those require the Task 5 integration environment).
   zsh -fc '
     set -e
     source "$1"
-    source "$2"
-    _p9k_init_icons
-    [[ $POWERLEVEL9K_MODE == ascii && $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
-    local key rendered
-    for key in OK_ICON FAIL_ICON ROOT_ICON SSH_ICON HOME_ICON FOLDER_ICON \
-      VCS_UNTRACKED_ICON VCS_UNSTAGED_ICON VCS_STAGED_ICON VCS_STASH_ICON \
-      VCS_INCOMING_CHANGES_ICON VCS_OUTGOING_CHANGES_ICON VCS_TAG_ICON \
-      VCS_BOOKMARK_ICON VCS_COMMIT_ICON VCS_BRANCH_ICON VCS_REMOTE_BRANCH_ICON \
-      VCS_LOADING_ICON VCS_GIT_ICON LEFT_SEGMENT_SEPARATOR \
-      RIGHT_SEGMENT_SEPARATOR LEFT_SUBSEGMENT_SEPARATOR \
-      RIGHT_SUBSEGMENT_SEPARATOR MULTILINE_FIRST_PROMPT_PREFIX; do
-      (( ${+icons[$key]} )) || exit 1
-      rendered=$(print -nP -- "$icons[$key]")
-      (( $(print -rn -- "$rendered" | LC_ALL=C tr -cd '\200-\377' | wc -c) == 0 )) || {
-        print -u2 "non-ASCII $key"
-        exit 1
-      }
+    [[ $POWERLEVEL9K_MODE == ascii && $POWERLEVEL9K_ICON_PADDING == none ]]
+    [[ $POWERLEVEL9K_LEFT_PROMPT_ELEMENTS == "context dir vcs newline prompt_char" ]]
+    [[ $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS == status ]]
+    [[ $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
+    [[ $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING == true ]]
+    [[ $POWERLEVEL9K_INSTANT_PROMPT == off ]]
+    local name side part state vi expected rendered
+    for side in LEFT RIGHT; do
+      name=POWERLEVEL9K_${side}_SEGMENT_SEPARATOR
+      [[ -z ${(P)name} ]]
+      name=POWERLEVEL9K_${side}_SUBSEGMENT_SEPARATOR
+      [[ ${(P)name} == "|" ]]
+      for part in FIRST LAST; do
+        for state in START END; do
+          name=POWERLEVEL9K_${side}_PROMPT_${part}_SEGMENT_${state}_SYMBOL
+          [[ -z ${(P)name} ]]
+        done
+      done
     done
-  ' -- "$file" "$icons_file"
+    for part in FIRST NEWLINE LAST; do
+      for side in PREFIX SUFFIX; do
+        name=POWERLEVEL9K_MULTILINE_${part}_PROMPT_${side}
+        [[ -z ${(P)name} ]]
+      done
+    done
+    for state in OK ERROR; do
+      name=POWERLEVEL9K_STATUS_${state}_VISUAL_IDENTIFIER_EXPANSION
+      [[ -z ${(P)name} ]]
+      for vi in VIINS VICMD VIVIS VIOWR; do
+        case "$vi" in
+          VIINS) expected=\> ;; VICMD) expected=\< ;;
+          VIVIS) expected=V ;; VIOWR) expected=\^ ;;
+        esac
+        name=POWERLEVEL9K_PROMPT_CHAR_${state}_${vi}_CONTENT_EXPANSION
+        [[ ${(P)name} == "$expected" ]]
+        rendered=$(print -nP -- "${(P)name}")
+        [[ -z $(print -rn -- "$rendered" | LC_ALL=C tr -cd "\\200-\\377") ]]
+      done
+    done
+    rendered=$(print -nP -- "$POWERLEVEL9K_VCS_SHORTEN_DELIMITER")
+    [[ -z $(print -rn -- "$rendered" | LC_ALL=C tr -cd "\\200-\\377") ]]
+  ' -- "$REPO_ROOT/.p10k-plain.zsh"
 }
 
 case_test_preset_reload() {
@@ -789,10 +831,11 @@ case_test_preset_reload() {
 
 run_appearance() {
   run_case test_default_and_pretty_menu
+  run_case test_environment_font_menu
   run_case test_preset_sources
   run_case test_common_config_identical
   run_case test_plain_preset_is_ascii
-  run_case test_plain_preset_renders_ascii
+  run_case test_plain_preset_local_ascii_expansions
   run_case test_preset_reload
 }
 
