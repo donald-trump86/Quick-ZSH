@@ -31,6 +31,7 @@ class Shell:
     def __init__(self, ssh=False):
         self.ssh = ssh
         self.counter = 0
+        self.output = ""
         self.prompt = ""
         self.pid = None
         self.fd = None
@@ -130,12 +131,14 @@ class Shell:
         # the echo and the emptiness check below could never fire.
         printed = re.compile(rf"(?m)^{re.escape(marker)}\s*$")
         text = self.collect(lambda body: printed.search(body) is not None, timeout)
-        # Keep only what follows the printed marker: everything the installer
-        # generated for the prompt, with the echoed command removed.
+        # The terminal echoes the typed command, and the command's own output
+        # lands before the printed marker while the redrawn prompt lands after.
+        # Keep both: probes assert on stdout, rendering asserts on the prompt.
+        self.output = printed.split(text)[0]
         self.prompt = printed.split(text)[-1]
         if not self.prompt.strip():
             raise AssertionError(f"Empty rendered prompt after {command}")
-        return self.prompt
+        return self.output + self.prompt
 
     def fail(self):
         # A distinctive status code: the temp paths in this test contain random
