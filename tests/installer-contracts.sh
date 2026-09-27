@@ -69,10 +69,9 @@ expect_fail() {
   fi
 }
 
-# Exercise the two documented remote invocation shapes. In the first, $0 is
-# "--"; in the second, $0 is the flag itself and there are no positional args.
+# Exercise remote invocation shapes: parse_args itself handles flag-shaped $0.
 probe_remote_shape() {
-  ( cd "$REPO_ROOT" && bash -c 'source <(sed "\$d" install.sh); parse_args "$0" "$@"; printf "%s|%s|%s\n" "$PRESET" "$APPLY_PRESET" "$CHSH_REQUESTED"' "$@" )
+  ( cd "$REPO_ROOT" && bash -c 'source <(sed "\$d" install.sh); parse_args "$@"; printf "%s|%s|%s\n" "$PRESET" "$APPLY_PRESET" "$CHSH_REQUESTED"' "$@" )
 }
 
 # --- gate cases ------------------------------------------------------------
@@ -93,6 +92,15 @@ case_test_bash_c_arguments() {
 
   out="$(probe_remote_shape --chsh)"
   [[ "$out" == "plain|0|1" ]] || { printf 'shape2 got: %s\n' "$out" >&2; return 1; }
+
+  out="$(probe_remote_shape --preset=pretty --apply-preset)"
+  [[ "$out" == "pretty|1|0" ]] || { printf 'flag-as-0 shape got: %s\n' "$out" >&2; return 1; }
+
+  if out="$(probe_remote_shape --nope 2>&1)"; then
+    printf 'unknown remote option succeeded: %s\n' "$out" >&2
+    return 1
+  fi
+  [[ "$out" == *"Unknown option: --nope"* ]] || { printf 'unknown remote option output: %s\n' "$out" >&2; return 1; }
 }
 
 case_test_unknown_and_conflicting_options() {
@@ -332,6 +340,53 @@ case_test_authorization_before_mutations() {
   assert_no_gate_mutations || { printf 'shell request reached a side effect\n' >&2; return 1; }
 }
 
+case_test_consent_target_summary() {
+  install_side_effect_stubs
+  CASE_HOME="$CASE_ROOT/home with spaces"
+  mkdir -p "$CASE_HOME"
+  export HOME="$CASE_HOME"
+  printf 'original zshrc\n' > "$HOME/.zshrc"
+  printf 'original p10k\n' > "$HOME/.p10k.zsh"
+  cp "$HOME/.zshrc" "$CASE_ROOT/expected.zshrc"
+  cp "$HOME/.p10k.zsh" "$CASE_ROOT/expected.p10k"
+  ENABLE_P10K=1
+  UNATTENDED=0
+  APPLY_PRESET=0
+  printf 'n\n' > "$CASE_ROOT/answer"
+  TTY_INPUT="$CASE_ROOT/answer"
+
+  check_configuration_targets >/dev/null
+  local out
+  if out="$(authorize_configuration 2>&1)"; then
+    printf 'refusal accepted despite existing targets\n' >&2
+    return 1
+  fi
+  [[ "$out" == *"  modify: $HOME/.zshrc"* && "$out" == *"  modify: $HOME/.p10k.zsh"* ]] || {
+    printf 'missing existing targets from consent summary: %s\n' "$out" >&2
+    return 1
+  }
+  cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
+  assert_no_gate_mutations
+
+  rm "$HOME/.zshrc"
+  check_configuration_targets >/dev/null
+  [[ "${#CONFIG_TARGETS[@]}" -eq 2 && "${#CONFIG_EXISTING[@]}" -eq 1 ]]
+  : > "$CASE_ROOT/answer" # EOF must refuse consent.
+  if out="$(authorize_configuration 2>&1)"; then
+    printf 'EOF accepted despite existing p10k target\n' >&2
+    return 1
+  fi
+  [[ "$out" == *"  create: $HOME/.zshrc"* && "$out" == *"  modify: $HOME/.p10k.zsh"* ]] || {
+    printf 'missing P10k-only targets from consent summary: %s\n' "$out" >&2
+    return 1
+  }
+  [[ "$out" == *"Terminal input closed; installation cancelled."* ]]
+  [[ ! -e "$HOME/.zshrc" ]]
+  cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
+  assert_no_gate_mutations
+}
+
 # --- dispatch --------------------------------------------------------------
 
 run_gate() {
@@ -341,6 +396,7 @@ run_gate() {
   run_case test_missing_dependencies
   run_case test_target_edges
   run_case test_authorization_before_mutations
+  run_case test_consent_target_summary
 }
 
 main() {

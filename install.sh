@@ -770,16 +770,18 @@ check_configuration_targets() {
 }
 
 authorize_configuration() {
+  log_info "Configuration files to be created or modified:"
+  local target action consent=0
+  for target in "${CONFIG_TARGETS[@]}"; do
+    action=create
+    [[ ! -f "$target" ]] || action=modify
+    printf '  %s: %s\n' "$action" "$target"
+  done
   if [[ ${#CONFIG_EXISTING[@]} -eq 0 ]]; then
     CONFIG_AUTHORIZED=1
     return 0
   fi
 
-  log_info "Existing configuration files to be modified:"
-  local target consent=0
-  for target in "${CONFIG_EXISTING[@]}"; do
-    printf '  %s\n' "$target"
-  done
   log_info "This may install or update Oh My Zsh, Powerlevel10k and selected plugins, including repositories under ~/.oh-my-zsh."
   if [[ "$APPLY_PRESET" == "1" ]]; then
     log_info "Authorized by --apply-preset."
