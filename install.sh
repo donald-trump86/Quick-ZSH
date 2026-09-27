@@ -333,6 +333,7 @@ parse_args() {
             exit 1
             ;;
         esac
+        EXPLICIT_FLAGS_PASSED=1
         shift
         ;;
       --apply-preset)
@@ -426,9 +427,9 @@ interactive_menu() {
 
   if [[ "$CUSTOM_INTERACTIVE" != "1" ]]; then
     printf " ${BOLD}Please select an installation profile:${RESET}\n"
-    printf "  ${GREEN}[1]${RESET} ${BOLD}Recommended${RESET} : Powerlevel10k + All 3 Plugins + MesloLGS NF Fonts (${CYAN}Default${RESET})\n"
-    printf "  ${GREEN}[2]${RESET} ${BOLD}Standard${RESET}    : Powerlevel10k + All 3 Plugins (Skip Fonts)\n"
-    printf "  ${GREEN}[3]${RESET} ${BOLD}Custom${RESET}      : Choose theme, plugins, and fonts individually\n"
+    printf "  ${GREEN}[1]${RESET} ${BOLD}Plain${RESET}  : Powerlevel10k ASCII + All 3 Plugins (No Fonts; ${CYAN}Default${RESET})\n"
+    printf "  ${GREEN}[2]${RESET} ${BOLD}Pretty${RESET} : Powerlevel10k Rainbow + All 3 Plugins (No Fonts)\n"
+    printf "  ${GREEN}[3]${RESET} ${BOLD}Custom${RESET} : Choose theme, plugins, and fonts individually\n"
     printf "\n"
     local choice=""
     while true; do
@@ -446,24 +447,26 @@ interactive_menu() {
 
     case "$choice" in
       2)
+        PRESET=pretty
         ENABLE_P10K=1
         ENABLE_AUTOSUGGESTIONS=1
         ENABLE_SYNTAX_HIGHLIGHTING=1
         ENABLE_COMPLETIONS=1
         INSTALL_FONT=0
-        log_info "Profile selected: Standard (Powerlevel10k + All plugins, skip fonts)."
+        log_info "Profile selected: Pretty (Powerlevel10k Rainbow + all plugins, no fonts)."
         return 0
         ;;
       3)
         CUSTOM_INTERACTIVE=1
         ;;
       ''|1)
+        PRESET=plain
         ENABLE_P10K=1
         ENABLE_AUTOSUGGESTIONS=1
         ENABLE_SYNTAX_HIGHLIGHTING=1
         ENABLE_COMPLETIONS=1
-        INSTALL_FONT=1
-        log_info "Profile selected: Recommended (Powerlevel10k + All plugins + MesloLGS NF fonts)."
+        INSTALL_FONT=0
+        log_info "Profile selected: Plain (Powerlevel10k ASCII + all plugins, no fonts)."
         return 0
         ;;
     esac
@@ -472,11 +475,11 @@ interactive_menu() {
   # Custom component selection
   printf "\n${CYAN}${BOLD}--- Custom Component Selection ---${RESET}\n\n"
 
-  prompt_yes_no ENABLE_P10K "Install Powerlevel10k theme with pre-configured rainbow preset?" 1
+  prompt_yes_no ENABLE_P10K "Install Powerlevel10k theme with the selected $PRESET preset?" 1
   prompt_yes_no ENABLE_AUTOSUGGESTIONS "Install zsh-autosuggestions (history suggestions)?" 1
   prompt_yes_no ENABLE_SYNTAX_HIGHLIGHTING "Install zsh-syntax-highlighting (real-time syntax colors)?" 1
   prompt_yes_no ENABLE_COMPLETIONS "Install zsh-completions (extended tab completion library)?" 1
-  prompt_yes_no INSTALL_FONT "Download & install MesloLGS NF font family?" "$ENABLE_P10K"
+  prompt_yes_no INSTALL_FONT "Download & install MesloLGS NF font family?" 0
 
   printf "\n"
 }
@@ -1004,7 +1007,7 @@ EOF
   ' "$input" > "$staging/config" || return 1
 
   {
-    if [[ "$ENABLE_P10K" == "1" ]] && ! grep -q 'p10k-instant-prompt' "$staging/config"; then
+    if [[ "$ENABLE_P10K" == "1" && "$PRESET" == pretty ]] && ! grep -q 'p10k-instant-prompt' "$staging/config"; then
       cat <<'EOF'
 # >>> Quick-ZSH Instant Prompt >>>
 # Keep initialization that requires terminal input above this block.

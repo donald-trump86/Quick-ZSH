@@ -10,7 +10,7 @@ FAILED=0
 
 usage() {
   cat >&2 <<'EOF'
-Usage: bash tests/installer-contracts.sh <group>
+Usage: bash tests/installer-contracts.sh <group> [group ...]
 
 Groups:
   gate         Argument parsing, dependency preflight, and consent gating
@@ -589,6 +589,213 @@ case_test_download_failure_status() {
   if clone_or_update remote "$CASE_ROOT/existing" fixture; then return 1; fi
 }
 
+# --- appearance cases ------------------------------------------------------
+
+case_test_default_and_pretty_menu() {
+  TTY_INPUT="$CASE_ROOT/answer"
+  printf '\n' > "$TTY_INPUT"
+  interactive_menu >/dev/null
+  [[ "$PRESET" == plain && "$INSTALL_FONT" == 0 ]]
+  printf '2\n' > "$TTY_INPUT"
+  interactive_menu >/dev/null
+  [[ "$PRESET" == pretty && "$INSTALL_FONT" == 0 ]]
+  [[ "$ENABLE_P10K" == 1 && "$ENABLE_AUTOSUGGESTIONS" == 1 &&
+     "$ENABLE_SYNTAX_HIGHLIGHTING" == 1 && "$ENABLE_COMPLETIONS" == 1 ]]
+  printf '3\n' > "$TTY_INPUT"
+  prompt_yes_no() {
+    [[ "$1" != INSTALL_FONT || "$3" == 0 ]] || return 1
+    printf -v "$1" '%s' "$3"
+  }
+  interactive_menu >/dev/null
+  [[ "$INSTALL_FONT" == 0 ]]
+  # An explicit appearance must survive the interactive menu's default choice.
+  CUSTOM_INTERACTIVE=0
+  printf '\n' > "$TTY_INPUT"
+  parse_args --preset=pretty
+  interactive_menu >/dev/null
+  [[ "$PRESET" == pretty && "$INSTALL_FONT" == 0 ]]
+  ( parse_args --preset=pretty --unattended; [[ "$PRESET" == pretty ]] )
+  # --all opts into fonts, not into a font-dependent prompt.
+  ( PRESET=plain; parse_args --all; [[ "$PRESET" == plain && "$INSTALL_FONT" == 1 ]] )
+}
+
+case_test_preset_sources() {
+  local checkout="$CASE_ROOT/checkout" target="$CASE_ROOT/preset" preset
+  mkdir -p "$checkout"
+  sed '$d' "$INSTALLER" > "$checkout/install.sh"
+  cp "$REPO_ROOT/.p10k.zsh" "$checkout/.p10k.zsh"
+  cp "$REPO_ROOT/.p10k-plain.zsh" "$checkout/.p10k-plain.zsh"
+  # Source from a real local checkout path, not load_installer's /dev/fd path.
+  for preset in plain pretty; do
+    ( source "$checkout/install.sh"; PRESET="$preset"; stage_p10k "$target" )
+    if [[ "$preset" == plain ]]; then
+      cmp "$checkout/.p10k-plain.zsh" "$target"
+    else
+      cmp "$checkout/.p10k.zsh" "$target"
+    fi
+  done
+  # A remotely executed installer cannot see sibling files. Intercept the
+  # existing downloader to check URL selection and failure propagation offline.
+  download_file() { printf '%s\n' "$1" >> "$TRACE"; return 1; }
+  for preset in plain pretty; do
+    PRESET="$preset"
+    if stage_p10k "$target"; then return 1; fi
+  done
+  [[ "$(< "$TRACE")" == $'https://raw.githubusercontent.com/donald-trump86/Quick-ZSH/main/.p10k-plain.zsh\nhttps://raw.githubusercontent.com/donald-trump86/Quick-ZSH/main/.p10k.zsh' ]]
+  download_file() { cp "$REPO_ROOT/${1##*/}" "$2"; }
+  for preset in plain pretty; do
+    PRESET="$preset"
+    stage_p10k "$target"
+    if [[ "$preset" == plain ]]; then
+      cmp "$REPO_ROOT/.p10k-plain.zsh" "$target"
+    else
+      cmp "$REPO_ROOT/.p10k.zsh" "$target"
+    fi
+  done
+}
+
+case_test_common_config_identical() {
+  # Existing user-owned instant prompt snippets and aliases survive both modes;
+  # only the generated component block must match across appearances.
+  printf 'plugins=(git docker)\nalias mine=kept\n# user p10k-instant-prompt snippet\n' > "$HOME/.zshrc"
+  local plain="$CASE_ROOT/plain.zshrc" pretty="$CASE_ROOT/pretty.zshrc"
+  PRESET=plain render_zshrc "$plain"
+  PRESET=pretty render_zshrc "$pretty"
+  grep -q 'plugins+=(zsh-syntax-highlighting)' "$plain"
+  grep -q 'alias mine=kept' "$plain"
+  grep -q 'alias mine=kept' "$pretty"
+  rm "$HOME/.zshrc"
+  PRESET=plain render_zshrc "$plain"
+  ! grep -q 'Quick-ZSH Instant Prompt' "$plain"
+  PRESET=pretty render_zshrc "$pretty"
+  grep -q 'Quick-ZSH Instant Prompt' "$pretty"
+  # Fresh files necessarily differ: Pretty retains its instant-prompt block,
+  # while Plain must not inject one. The shared component block is identical.
+  ! cmp -s "$plain" "$pretty"
+  sed -n '/^# >>> Quick-ZSH Components >>>$/,/^# <<< Quick-ZSH Components <<<$/p' "$plain" > "$CASE_ROOT/plain-components"
+  sed -n '/^# >>> Quick-ZSH Components >>>$/,/^# <<< Quick-ZSH Components <<<$/p' "$pretty" > "$CASE_ROOT/pretty-components"
+  cmp "$CASE_ROOT/plain-components" "$CASE_ROOT/pretty-components"
+  CONFIG_STATUS=applied
+  CONFIG_TARGETS=()
+  CONFIG_BACKUPS=()
+  CONFIG_WRITTEN=()
+  COMPONENT_STATUS=installed
+  INSTALL_FONT=0
+  ENABLE_P10K=1
+  CUSTOM_APPEARANCE=0
+  local out
+  PRESET=plain
+  out="$(print_summary)"
+  [[ "$out" == *"plain standard appearance applied."* ]]
+  PRESET=pretty
+  out="$(print_summary)"
+  [[ "$out" == *"pretty standard appearance applied."* ]]
+  CUSTOM_APPEARANCE=1
+  out="$(print_summary)"
+  [[ "$out" == *"custom appearance retained"* && "$out" != *"standard appearance applied"* ]]
+}
+
+case_test_plain_preset_is_ascii() {
+  local file="$REPO_ROOT/.p10k-plain.zsh"
+  [[ -f "$file" ]]
+  grep -Eq '^[[:space:]]*typeset -g POWERLEVEL9K_MODE=ascii$' "$file"
+  grep -Eq "^[[:space:]]*typeset -g POWERLEVEL9K_VCS_SHORTEN_DELIMITER='\.\.'$" "$file"
+  [[ "$(grep -Ec '\\[uU][[:xdigit:]]{4,8}' "$file" || :)" == 0 ]]
+  [[ "$(LC_ALL=C tr -cd '\200-\377' < "$file" | wc -c | tr -d '[:space:]')" == 0 ]]
+  zsh -n "$file"
+}
+
+case_test_plain_preset_renders_ascii() {
+  local icons_file="$CASE_ROOT/icons.zsh" file="$REPO_ROOT/.p10k-plain.zsh"
+  # P10k is not installed when CI runs contracts. Fetch only upstream icon
+  # definitions into the isolated case; never install or source a user's theme.
+  curl -fsSL --connect-timeout 10 --max-time 40 \
+    https://raw.githubusercontent.com/romkatv/powerlevel10k/master/internal/icons.zsh -o "$icons_file"
+  zsh -fc '
+    set -e
+    source "$1"
+    source "$2"
+    _p9k_init_icons
+    [[ $POWERLEVEL9K_MODE == ascii && $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
+    local key rendered
+    for key in OK_ICON FAIL_ICON ROOT_ICON SSH_ICON HOME_ICON FOLDER_ICON \
+      VCS_UNTRACKED_ICON VCS_UNSTAGED_ICON VCS_STAGED_ICON VCS_STASH_ICON \
+      VCS_INCOMING_CHANGES_ICON VCS_OUTGOING_CHANGES_ICON VCS_TAG_ICON \
+      VCS_BOOKMARK_ICON VCS_COMMIT_ICON VCS_BRANCH_ICON VCS_REMOTE_BRANCH_ICON \
+      VCS_LOADING_ICON VCS_GIT_ICON LEFT_SEGMENT_SEPARATOR \
+      RIGHT_SEGMENT_SEPARATOR LEFT_SUBSEGMENT_SEPARATOR \
+      RIGHT_SUBSEGMENT_SEPARATOR MULTILINE_FIRST_PROMPT_PREFIX; do
+      (( ${+icons[$key]} )) || exit 1
+      rendered=$(print -nP -- "$icons[$key]")
+      (( $(print -rn -- "$rendered" | LC_ALL=C tr -cd '\200-\377' | wc -c) == 0 )) || {
+        print -u2 "non-ASCII $key"
+        exit 1
+      }
+    done
+  ' -- "$file" "$icons_file"
+}
+
+case_test_preset_reload() {
+  zsh -fc '
+    set -e
+    plugins=(git docker zsh-autosuggestions zsh-syntax-highlighting zsh-completions)
+    HISTFILE="$HOME/.zsh_history"
+    HISTSIZE=1234 SAVEHIST=456
+    setopt append_history hist_ignore_dups
+    bindkey -e
+    bindkey "^X^Q" accept-line
+    shared_snapshot() {
+      bindkey -L > "$2/$1-bindkey"
+      setopt > "$2/$1-options"
+      typeset -p plugins HISTFILE HISTSIZE SAVEHIST > "$2/$1-config"
+    }
+    shared_unchanged() {
+      local part
+      shared_snapshot "$1" "$2"
+      for part in bindkey options config; do
+        cmp "$2/before-$part" "$2/$1-$part"
+      done
+    }
+    shared_snapshot before "$3"
+    source "$1"
+    shared_unchanged pretty-first "$3"
+    integer reloads=0
+    p10k() { [[ $1 == reload ]] && (( ++reloads )); }
+    typeset -g POWERLEVEL9K_STALE_MARKER=dirty
+    typeset -g DEFAULT_USER=dirty
+    source "$2"
+    shared_unchanged plain-first "$3"
+    [[ -z ${POWERLEVEL9K_STALE_MARKER+x} && -z ${DEFAULT_USER+x} ]]
+    [[ $POWERLEVEL9K_MODE == ascii && $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
+    [[ $POWERLEVEL9K_LEFT_PROMPT_ELEMENTS == "context dir vcs newline prompt_char" ]]
+    [[ $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS == status ]]
+    [[ $POWERLEVEL9K_INSTANT_PROMPT == off && $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING == true ]]
+    [[ $POWERLEVEL9K_STATUS_OK_VISUAL_IDENTIFIER_EXPANSION == "" && $POWERLEVEL9K_STATUS_ERROR_VISUAL_IDENTIFIER_EXPANSION == "" ]]
+    [[ $POWERLEVEL9K_PROMPT_CHAR_OK_VIINS_CONTENT_EXPANSION == ">" && $POWERLEVEL9K_PROMPT_CHAR_ERROR_VICMD_CONTENT_EXPANSION == "<" ]]
+    [[ $POWERLEVEL9K_PROMPT_CHAR_OK_VIVIS_CONTENT_EXPANSION == V && $POWERLEVEL9K_PROMPT_CHAR_ERROR_VIOWR_CONTENT_EXPANSION == "^" ]]
+    [[ $POWERLEVEL9K_CONFIG_FILE == ${2:a} ]]
+    typeset -pm "POWERLEVEL9K_*" > "$3/first"
+    source "$2"
+    shared_unchanged plain-again "$3"
+    typeset -pm "POWERLEVEL9K_*" > "$3/second"
+    cmp "$3/first" "$3/second"
+    source "$1"
+    shared_unchanged pretty-again "$3"
+    [[ $POWERLEVEL9K_MODE == nerdfont-v3 && $POWERLEVEL9K_CONFIG_FILE == ${1:a} ]]
+    [[ -z ${POWERLEVEL9K_VCS_SHORTEN_DELIMITER+x} && -z ${POWERLEVEL9K_STALE_MARKER+x} ]]
+    (( reloads == 3 ))
+  ' -- "$REPO_ROOT/.p10k.zsh" "$REPO_ROOT/.p10k-plain.zsh" "$CASE_ROOT"
+}
+
+run_appearance() {
+  run_case test_default_and_pretty_menu
+  run_case test_preset_sources
+  run_case test_common_config_identical
+  run_case test_plain_preset_is_ascii
+  run_case test_plain_preset_renders_ascii
+  run_case test_preset_reload
+}
+
 # --- dispatch --------------------------------------------------------------
 
 run_config() {
@@ -615,7 +822,7 @@ run_gate() {
 }
 
 main() {
-  local group="${1:-}"
+  local group
   if [[ "${1:-}" == "__case__" ]]; then
     new_case "$2"
     load_installer
@@ -624,22 +831,19 @@ main() {
     return 0
   fi
 
-  case "$group" in
-    gate)
-      run_gate
-      ;;
-    config)
-      run_config
-      ;;
-    appearance|shell|all)
-      printf 'group "%s" is not implemented yet.\n' "$group" >&2
-      exit 1
-      ;;
-    *)
-      usage
-      exit 1
-      ;;
-  esac
+  [[ $# -gt 0 ]] || { usage; exit 1; }
+  for group in "$@"; do
+    case "$group" in
+      gate) run_gate ;;
+      config) run_config ;;
+      appearance) run_appearance ;;
+      shell|all)
+        printf 'group "%s" is not implemented yet.\n' "$group" >&2
+        exit 1
+        ;;
+      *) usage; exit 1 ;;
+    esac
+  done
 
   if [[ "$FAILED" == "1" ]]; then
     exit 1
