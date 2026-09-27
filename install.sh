@@ -32,6 +32,18 @@ EXPLICIT_FLAGS_PASSED=0
 CUSTOM_INTERACTIVE=0
 TTY_INPUT=""
 
+# Installation permissions. These are plain assignments on purpose: a value
+# inherited from the environment must never grant permission to modify
+# configuration or to change the login shell.
+PRESET=plain
+APPLY_PRESET=0
+CHSH_REQUESTED=0
+CONFIG_AUTHORIZED=0
+
+# Track explicit p10k overwrite choices so conflicting flags can be rejected.
+KEEP_P10K_PASSED=0
+OVERWRITE_P10K_PASSED=0
+
 # ------------------------------------------------------------------------------
 # Colors and Styling
 # ------------------------------------------------------------------------------
@@ -115,6 +127,9 @@ Core Options:
   -c, --custom                Interactive custom setup (choose individual components)
   -u, -y, --yes, --unattended Run in non-interactive / automated mode
   --skip-chsh                 Skip changing the default login shell to zsh
+  --chsh                      Request changing the current user's login shell to zsh
+  --preset=plain|pretty       Prompt appearance (default: plain, no special font required)
+  --apply-preset              Allow applying the selected preset to existing configuration
   --restore                   Interactively restore a .zshrc or .p10k.zsh backup and exit
   -h, --help                  Show this help message and exit
 
@@ -260,7 +275,9 @@ parse_args() {
               ENABLE_COMPLETIONS=1
               ;;
             *)
-              log_warn "Unknown plugin in --plugins list: $p"
+              log_error "Unknown plugin in --plugins list: $p"
+              log_error "Valid names: autosuggestions, syntax-highlighting, completions, all, none."
+              exit 1
               ;;
           esac
         done
@@ -285,10 +302,32 @@ parse_args() {
         ;;
       --overwrite-p10k)
         OVERWRITE_P10K=1
+        OVERWRITE_P10K_PASSED=1
         shift
         ;;
       --keep-p10k)
         OVERWRITE_P10K=0
+        KEEP_P10K_PASSED=1
+        shift
+        ;;
+      --preset=*)
+        local preset="${1#*=}"
+        case "$preset" in
+          plain|pretty) PRESET="$preset" ;;
+          *)
+            log_error "Invalid --preset value: $preset"
+            log_error "Valid values: --preset=plain, --preset=pretty"
+            exit 1
+            ;;
+        esac
+        shift
+        ;;
+      --apply-preset)
+        APPLY_PRESET=1
+        shift
+        ;;
+      --chsh)
+        CHSH_REQUESTED=1
         shift
         ;;
       -h|--help)
@@ -296,11 +335,21 @@ parse_args() {
         exit 0
         ;;
       *)
-        log_warn "Unknown option: $1"
-        shift
+        log_error "Unknown option: $1"
+        log_error "Run 'install.sh --help' for the list of supported options."
+        exit 1
         ;;
     esac
   done
+
+  if [[ "$CHSH_REQUESTED" == "1" && "$SKIP_CHSH" == "1" ]]; then
+    log_error "--chsh conflicts with --skip-chsh/--no-chsh. Pass only one of them."
+    exit 1
+  fi
+  if [[ "$KEEP_P10K_PASSED" == "1" && "$OVERWRITE_P10K_PASSED" == "1" ]]; then
+    log_error "--keep-p10k conflicts with --overwrite-p10k. Pass only one of them."
+    exit 1
+  fi
 }
 
 # ------------------------------------------------------------------------------
