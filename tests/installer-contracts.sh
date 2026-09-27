@@ -110,12 +110,123 @@ case_test_unknown_and_conflicting_options() {
   [[ "$out" == "0|0" ]] || { printf 'inherited permissions leaked: %s\n' "$out" >&2; return 1; }
 }
 
+# --- dependency preflight case ---------------------------------------------
+
+# Every command that would install a package or escalate privileges. Each one is
+# replaced by a stub in the fixture PATH that records the call in TRACE and
+# fails, so an accidental install attempt is impossible to miss.
+PRIVILEGED_COMMANDS=(apt-get dnf yum pacman apk zypper brew sudo doas)
+
+# Build a hermetic PATH directory. Real binaries are symlinked; the privileged
+# commands become recording stubs. zsh/git/curl are never linked here, so they
+# are absent from the fixture unless a case adds them on purpose.
+make_path_fixture() {
+  local dir="$1"
+  mkdir -p "$dir"
+  local tool real
+  for tool in bash uname id cat; do
+    real="$(command -v "$tool" 2>/dev/null || true)"
+    [[ -n "$real" ]] && ln -sf "$real" "$dir/$tool"
+  done
+  for tool in "${PRIVILEGED_COMMANDS[@]}"; do
+    printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "$TRACE"\nexit 1\n' "$tool" > "$dir/$tool"
+    chmod +x "$dir/$tool"
+  done
+}
+
+# Presence of zsh/git/curl is simulated with inert stubs: the preflight only
+# resolves them with `command -v`, so a stub proves presence without depending on
+# what the CI image happens to ship.
+add_present_command() {
+  printf '#!/bin/sh\nexit 0\n' > "$1"
+  chmod +x "$1"
+}
+
+case_test_missing_dependencies() {
+  # The preflight must never touch the real $HOME, so point it at the case home.
+  export HOME="$CASE_HOME"
+
+  # --- zsh and git hidden, curl present: expect a non-zero, read-only refusal
+  local bin="$CASE_ROOT/bin-missing"
+  make_path_fixture "$bin"
+  add_present_command "$bin/curl"
+
+  local out status line missing_line
+  status=0
+  out="$(PATH="$bin" check_dependencies 2>&1)" || status=$?
+
+  if [[ "$status" -eq 0 ]]; then
+    printf 'expected non-zero exit with zsh and git missing, got 0\noutput:\n%s\n' "$out" >&2
+    return 1
+  fi
+
+  missing_line=""
+  while IFS= read -r line; do
+    if [[ "$line" == *[Mm]issing* ]]; then
+      missing_line="$line"
+      break
+    fi
+  done <<< "$out"
+  if [[ -z "$missing_line" ]]; then
+    printf 'no missing-dependency line in output:\n%s\n' "$out" >&2
+    return 1
+  fi
+  for line in zsh git; do
+    if [[ "$missing_line" != *"$line"* ]]; then
+      printf 'missing list never names %s: %s\n' "$line" "$missing_line" >&2
+      return 1
+    fi
+  done
+
+  # No package manager, no sudo, no doas may have run.
+  if [[ -s "$TRACE" ]]; then
+    printf 'privileged commands were invoked: %s\n' "$(cat "$TRACE")" >&2
+    return 1
+  fi
+  local privileged
+  for privileged in "${PRIVILEGED_COMMANDS[@]}"; do
+    if grep -q -- "$privileged" "$TRACE"; then
+      printf '%s was invoked\n' "$privileged" >&2
+      return 1
+    fi
+  done
+
+  # Nothing may have been written under $HOME.
+  if compgen -G "$HOME/.zshrc.bak.*" >/dev/null 2>&1; then
+    printf 'a .zshrc backup was created under %s\n' "$HOME" >&2
+    return 1
+  fi
+  if [[ -e "$HOME/.oh-my-zsh" ]]; then
+    printf 'Oh My Zsh was created under %s\n' "$HOME" >&2
+    return 1
+  fi
+
+  # --- zsh, git and curl all present: expect success and still no side effect
+  bin="$CASE_ROOT/bin-present"
+  make_path_fixture "$bin"
+  add_present_command "$bin/zsh"
+  add_present_command "$bin/git"
+  add_present_command "$bin/curl"
+
+  status=0
+  out="$(PATH="$bin" check_dependencies 2>&1)" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf 'expected success with all dependencies present, got %s\noutput:\n%s\n' "$status" "$out" >&2
+    return 1
+  fi
+  if [[ -s "$TRACE" ]]; then
+    printf 'privileged commands were invoked: %s\n' "$(cat "$TRACE")" >&2
+    return 1
+  fi
+}
+
 # --- dispatch --------------------------------------------------------------
 
 run_gate() {
   run_case test_default_flags
   run_case test_bash_c_arguments
   run_case test_unknown_and_conflicting_options
+  run_case test_missing_dependencies
 }
 
 main() {

@@ -115,6 +115,12 @@ Usage:
   install.sh [options]
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/donald-trump86/Quick-ZSH/main/install.sh)" -- [options]
 
+Prerequisites:
+  zsh, git and curl must already be installed. Quick-ZSH only checks for missing
+  dependencies and reports which ones an administrator should install; it never
+  installs packages and never escalates with sudo or doas. Nothing is changed
+  when a dependency is missing.
+
 Interactive Setup:
   Choose whether to use a GitHub mirror, then select an installation profile.
   USE_MIRROR=0|1 or --mirror skips the mirror question.
@@ -608,21 +614,8 @@ restore_backup() {
   log_success "Restored $target. Open a new shell to use the restored configuration."
 }
 
-run_elevated() {
-  if [[ "$(id -u)" -eq 0 ]]; then
-    "$@"
-  elif command -v sudo >/dev/null 2>&1; then
-    sudo "$@"
-  elif command -v doas >/dev/null 2>&1; then
-    doas "$@"
-  else
-    log_error "Root privileges are required to run '$*' but neither sudo nor doas was found."
-    exit 1
-  fi
-}
-
 # ------------------------------------------------------------------------------
-# System Detection & Dependency Installation
+# System Detection & Dependency Preflight
 # ------------------------------------------------------------------------------
 detect_os() {
   local os_type="unknown"
@@ -702,65 +695,49 @@ detect_os() {
   echo "$os_type:$pkg_mgr"
 }
 
-install_dependencies() {
-  log_step "Checking and installing required dependencies (zsh, git, curl)..."
+dependency_install_hint() {
+  local pkg_mgr="$1"
+  local packages="$2"
+  case "$pkg_mgr" in
+    apt) printf 'sudo apt-get install %s' "$packages" ;;
+    pacman) printf 'sudo pacman -S %s' "$packages" ;;
+    dnf) printf 'sudo dnf install %s' "$packages" ;;
+    yum) printf 'sudo yum install %s' "$packages" ;;
+    apk) printf 'sudo apk add %s' "$packages" ;;
+    zypper) printf 'sudo zypper install %s' "$packages" ;;
+    brew) printf 'brew install %s' "$packages" ;;
+    *) printf '' ;;
+  esac
+}
 
-  local missing_deps=()
+# Read-only preflight. This never installs anything and never elevates: a
+# missing system dependency is the user or their administrator's decision.
+check_dependencies() {
+  log_step "Checking required dependencies (zsh, git, curl)..."
+
+  local missing_deps=() dep
   for dep in zsh git curl; do
-    if ! command -v "$dep" >/dev/null 2>&1; then
-      missing_deps+=("$dep")
-    fi
+    command -v "$dep" >/dev/null 2>&1 || missing_deps+=("$dep")
   done
 
   if [[ ${#missing_deps[@]} -eq 0 ]]; then
-    log_success "All required dependencies (zsh, git, curl) are already installed."
+    log_success "All required dependencies (zsh, git, curl) are available."
     return 0
   fi
 
-  log_info "Missing dependencies: ${missing_deps[*]}"
-
-  local detection
+  log_error "Missing required dependencies: ${missing_deps[*]}"
+  local detection pkg_mgr hint
   detection="$(detect_os)"
-  local pkg_mgr="${detection#*:}"
-
-  case "$pkg_mgr" in
-    apt)
-      log_info "Updating apt package index and installing dependencies..."
-      DEBIAN_FRONTEND=noninteractive run_elevated apt-get update -y
-      DEBIAN_FRONTEND=noninteractive run_elevated apt-get install -y zsh git curl ca-certificates
-      ;;
-    pacman)
-      log_info "Updating pacman repositories and installing dependencies..."
-      run_elevated pacman -Sy --noconfirm zsh git curl ca-certificates
-      ;;
-    dnf)
-      log_info "Installing dependencies with dnf..."
-      run_elevated dnf install -y zsh git curl ca-certificates
-      ;;
-    yum)
-      log_info "Installing dependencies with yum..."
-      run_elevated yum install -y zsh git curl ca-certificates
-      ;;
-    apk)
-      log_info "Installing dependencies with apk..."
-      run_elevated apk update
-      run_elevated apk add --no-cache zsh git curl ca-certificates shadow util-linux
-      ;;
-    zypper)
-      log_info "Installing dependencies with zypper..."
-      run_elevated zypper --non-interactive install zsh git curl ca-certificates
-      ;;
-    brew)
-      log_info "Installing dependencies with Homebrew..."
-      brew install zsh git curl
-      ;;
-    *)
-      log_error "Unsupported package manager or system. Please install ${missing_deps[*]} manually."
-      exit 1
-      ;;
-  esac
-
-  log_success "Dependencies successfully installed."
+  pkg_mgr="${detection#*:}"
+  hint="$(dependency_install_hint "$pkg_mgr" "${missing_deps[*]}")"
+  if [[ -n "$hint" ]]; then
+    log_error "Ask an administrator to install them, for example:"
+    log_error "  $hint"
+  else
+    log_error "Install them with your system package manager, then run the installer again."
+  fi
+  log_error "Nothing has been installed or changed."
+  return 1
 }
 
 # ------------------------------------------------------------------------------
@@ -1226,7 +1203,10 @@ main() {
   fi
   select_download_source
   interactive_menu
-  install_dependencies
+  if ! check_dependencies; then
+    log_error "Installation stopped before any change was made."
+    return 1
+  fi
   install_oh_my_zsh
   install_themes_and_plugins
   configure_zshrc
