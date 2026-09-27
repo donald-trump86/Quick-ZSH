@@ -1103,6 +1103,14 @@ prepare_configuration() {
     else
       stage_p10k "$candidate" || { log_error "Preset candidate failed; targets unchanged."; discard_configuration_candidates; return 1; }
     fi
+    if [[ -f "$target" ]]; then
+      local mode
+      mode="$(stat -c %a "$target" 2>/dev/null || stat -f %Lp "$target")" && chmod "$mode" "$candidate" || {
+        log_error "Could not preserve permissions for $target; targets unchanged."
+        discard_configuration_candidates
+        return 1
+      }
+    fi
   done
   for candidate in "${CONFIG_CANDIDATES[@]}"; do
     zsh -n "$candidate" || { log_error "Invalid configuration candidate: $candidate; targets unchanged."; discard_configuration_candidates; return 1; }

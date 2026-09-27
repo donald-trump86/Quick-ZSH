@@ -442,7 +442,15 @@ case_test_partial_commit_reports_state() {
   if out="$(apply_configuration 2>&1)"; then return 1; fi
   ! cmp -s "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
   cmp "$CASE_ROOT/expected.p10k" "$HOME/.p10k.zsh"
-  [[ "$out" == *"$HOME/.zshrc"* && "$out" == *"$HOME/.p10k.zsh"* && "$out" == *".bak."* ]]
+  local zshrc_backups=("$HOME"/.zshrc.bak.*) p10k_backups=("$HOME"/.p10k.zsh.bak.*)
+  [[ "${#zshrc_backups[@]}" -eq 1 && -f "${zshrc_backups[0]}" ]]
+  [[ "${#p10k_backups[@]}" -eq 1 && -f "${p10k_backups[0]}" ]]
+  cmp "$CASE_ROOT/expected.zshrc" "${zshrc_backups[0]}"
+  cmp "$CASE_ROOT/expected.p10k" "${p10k_backups[0]}"
+  [[ "$out" == *"[ERROR] Written: $HOME/.zshrc"$'\n'* ]]
+  [[ "$out" == *"[ERROR] Not written: $HOME/.p10k.zsh"$'\n'* ]]
+  [[ "$out" == *"Restore $HOME/.zshrc from ${zshrc_backups[0]} if needed."* ]]
+  [[ "$out" == *"Restore $HOME/.p10k.zsh from ${p10k_backups[0]} if needed."* ]]
 }
 
 case_test_authorized_repeat_is_idempotent() {
@@ -507,6 +515,18 @@ case_test_read_only_zshrc_mode_preserved() {
   cmp "$CASE_ROOT/expected.zshrc" "$backup"
 }
 
+case_test_existing_p10k_mode_preserved() {
+  config_fixture
+  chmod 0644 "$HOME/.p10k.zsh"
+  prepare_configuration
+  [[ "$(stat -f %Lp "${CONFIG_CANDIDATES[1]}" 2>/dev/null || stat -c %a "${CONFIG_CANDIDATES[1]}")" == 644 ]]
+  apply_configuration
+  [[ "$(stat -f %Lp "$HOME/.p10k.zsh" 2>/dev/null || stat -c %a "$HOME/.p10k.zsh")" == 644 ]]
+  grep -q POWERLEVEL9K_MODE=ascii "$HOME/.p10k.zsh"
+  [[ "$(stat -f %Lp "${CONFIG_BACKUPS[1]}" 2>/dev/null || stat -c %a "${CONFIG_BACKUPS[1]}")" == 644 ]]
+  cmp "$CASE_ROOT/expected.p10k" "${CONFIG_BACKUPS[1]}"
+}
+
 case_test_font_status_and_summary() {
   CONFIG_STATUS=applied
   COMPONENT_STATUS=installed
@@ -543,8 +563,14 @@ case_test_download_failure_status() {
   download_file() { printf '%s\n' download >> "$TRACE"; return 1; }
   # Force a remote preset source without touching the real network.
   stage_p10k() { download_file https://invalid.example/preset "$1"; }
-  if out="$(prepare_configuration && apply_configuration && print_summary 2>&1)"; then return 1; fi
-  [[ "$out" != *"Installation Complete"* ]]
+  check_dependencies() { return 0; }
+  install_oh_my_zsh() { return 0; }
+  install_themes_and_plugins() { return 0; }
+  local status=0
+  out="$(main --unattended --apply-preset --overwrite-p10k --plugins=none 2>&1)" || status=$?
+  [[ "$status" -ne 0 ]]
+  [[ "$out" == *"installation incomplete: configuration not-applied, components installed."* ]]
+  [[ "$out" == *"No configuration files were applied."* && "$out" != *"Installation Complete"* ]]
   [[ -s "$TRACE" ]]
   assert_config_unchanged
   retry_download() { return 1; }
@@ -573,6 +599,7 @@ run_config() {
   run_case test_keep_p10k_scope
   run_case test_existing_non_git_component_fails
   run_case test_read_only_zshrc_mode_preserved
+  run_case test_existing_p10k_mode_preserved
   run_case test_font_status_and_summary
   run_case test_download_failure_status
 }
