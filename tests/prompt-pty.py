@@ -31,6 +31,7 @@ class Shell:
     def __init__(self, ssh=False):
         self.ssh = ssh
         self.counter = 0
+        self.prompt = ""
         self.pid = None
         self.fd = None
 
@@ -87,7 +88,7 @@ class Shell:
                     pass
             self.pid = None
 
-    def collect(self, marker=None, timeout=20):
+    def collect(self, found=None, marker=None, timeout=20):
         deadline = time.monotonic() + timeout
         quiet_since = None
         chunks = bytearray()
@@ -105,30 +106,42 @@ class Shell:
                     raise AssertionError("zsh output exceeded 256 KiB")
                 quiet_since = None
             text = visible(chunks)
-            found = marker is None or any(line.strip() == marker for line in text.splitlines())
-            if found:
+            if found is not None:
+                ok = found(text)
+            elif marker is None:
+                ok = True
+            else:
+                ok = any(line.strip() == marker for line in text.splitlines())
+            if ok:
                 if quiet_since is None:
                     quiet_since = time.monotonic()
                 if time.monotonic() - quiet_since >= 0.7:
                     if MISSING.search(text):
                         raise AssertionError(f"zsh startup/command error: {text[-1500:]}")
-                    if marker is not None:
-                        text = text.split(marker, 1)[1]
                     return text
-        raise AssertionError(f"zsh prompt timed out (marker={marker}): {visible(chunks)[-1500:]}")
+        raise AssertionError(f"zsh prompt timed out: {visible(chunks)[-1500:]}")
 
     def run(self, command, timeout=20):
         self.counter += 1
         marker = f"__QZ_END_{self.counter}__"
         os.write(self.fd, (command + "; print -r -- '" + marker + "'\n").encode())
-        prompt = self.collect(marker, timeout)
-        if not prompt.strip():
+        # Split on the *printed* marker line only. The terminal echoes the typed
+        # command, which contains the same marker, so a naive split would keep
+        # the echo and the emptiness check below could never fire.
+        printed = re.compile(rf"(?m)^{re.escape(marker)}\s*$")
+        text = self.collect(lambda body: printed.search(body) is not None, timeout)
+        # Keep only what follows the printed marker: everything the installer
+        # generated for the prompt, with the echoed command removed.
+        self.prompt = printed.split(text)[-1]
+        if not self.prompt.strip():
             raise AssertionError(f"Empty rendered prompt after {command}")
-        return prompt
+        return self.prompt
 
     def fail(self):
-        os.write(self.fd, b"false\n")
-        return self.collect(timeout=12)
+        # A distinctive status code: the temp paths in this test contain random
+        # digits, so a one-digit status would match them by chance.
+        os.write(self.fd, b"(exit 4242)\n")
+        return self.collect(lambda text: True, timeout=12)
 
 
 def git(*args, cwd):
@@ -180,7 +193,7 @@ def main(mode):
                 if "plainbranch" in clean:
                     break
                 clean = shell.run(":")  # P10k gitstatus may finish asynchronously
-            else:
+            if "plainbranch" not in clean:
                 raise AssertionError(f"Clean Git branch not rendered: {clean!r}")
             (repository / "tracked.txt").write_text("changed\n")
             dirty = shell.run(":")
@@ -188,17 +201,17 @@ def main(mode):
                 if "plainbranch" in dirty and dirty != clean and re.search(r"[!*+?]", dirty):
                     break
                 dirty = shell.run(":")
-            else:
+            if "plainbranch" not in dirty or dirty == clean or not re.search(r"[!*+?]", dirty):
                 raise AssertionError(f"Dirty Git status not rendered: clean={clean!r}, dirty={dirty!r}")
             error = shell.fail()
-            if not re.search(r"(?<!\d)1(?!\d)", error):
+            if not re.search(r"(?<!\d)4242(?!\d)", error):
                 raise AssertionError(f"Failed command status absent from rendered prompt: {error!r}")
             unicode_prompt = shell.run("cd -- " + shlex.quote(str(unicode_dir)))
             for _ in range(12):
                 if "项目-目录" in unicode_prompt and "分支-ß" in unicode_prompt:
                     break
                 unicode_prompt = shell.run(":")
-            else:
+            if "项目-目录" not in unicode_prompt or "分支-ß" not in unicode_prompt:
                 raise AssertionError(f"Unicode path/branch not preserved: {unicode_prompt!r}")
             if mode == "plain":
                 for label, prompt in (("directory", ordinary_prompt), ("clean Git", clean),

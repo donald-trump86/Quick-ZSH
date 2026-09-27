@@ -81,7 +81,7 @@ Use a GitHub mirror for downloads in mainland China? [y/N]:
 | `2` Pretty | Powerlevel10k Rainbow + 全部三个插件 | 默认跳过；可独立选择 |
 | `3` Custom | 逐项选择 | 逐项选择 |
 
-自定义模式中，主题和插件默认启用；字体默认跳过，可通过 `--with-font` 或 `INSTALL_FONT=1` 独立启用（交互菜单中已设置的环境值会保留）。输入无效选项会重新提问，输入中断会终止安装。若已有任一目标配置，继续前会列出目标及可能更新的组件，询问是否应用；回车默认拒绝，拒绝时不下载且退出非零。
+自定义模式中，主题和插件默认启用；字体默认跳过，可通过 `--with-font` 独立启用。自定义模式会逐项重新提问，因此**忽略**环境中的 `INSTALL_FONT`；只有交互菜单的 Plain／Pretty 选项会保留已设置的环境值。输入无效选项会重新提问，输入中断会终止安装。若已有任一目标配置，继续前会列出目标及可能更新的组件，询问是否应用；回车默认拒绝，拒绝时不下载且退出非零。
 
 已有的参数仍可用于脚本和 CI：
 
@@ -199,7 +199,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/donald-trump86/Quick-ZSH
 
 ## 配置与备份
 
-仅在通过已有配置授权后，脚本才会下载或更新组件仓库、生成候选配置并写入目标；每次重复运行仍须授权。修改现有 `~/.zshrc` 或替换 `~/.p10k.zsh` 前会分别创建 `.bak.YYYYMMDD_HHMMSS.XXXXXX` 文件级备份；随机后缀避免同一秒内覆盖，也支持恢复旧版不带后缀的备份。备份与恢复**不是**整机回滚，也不能撤销组件仓库更新或保证两个配置文件同时原子替换；部分失败时按输出逐项检查并恢复。
+仅在通过已有配置授权后，脚本才会下载或更新组件仓库、生成候选配置并写入目标；每次重复运行仍须授权。修改现有 `~/.zshrc` 或替换 `~/.p10k.zsh` 前会分别创建 `.bak.YYYYMMDD_HHMMSS.XXXXXX` 文件级备份；随机后缀避免同一秒内覆盖。只有这种带时间戳与后缀的备份能被恢复列表识别。备份与恢复**不是**整机回滚，也不能撤销组件仓库更新或保证两个配置文件同时原子替换；部分失败时按输出逐项检查并恢复。
 
 原有的插件声明、注释、别名和其他用户配置会保留。脚本在 Oh My Zsh 初始化前插入自己的组件区块，将内置 `git` 和本次选中的插件合并到原列表并去重。例如，已有 `plugins=(git docker kubectl)` 时，`docker` 和 `kubectl` 会保留；禁用自动建议时，仅从最终加载列表中移除 `zsh-autosuggestions`。`--plugins=none` 只禁用本项目提供的三个可选插件，不清空用户自定义插件。禁用组件不会删除已下载目录。
 
@@ -243,7 +243,11 @@ cp ~/.zshrc.bak.YYYYMMDD_HHMMSS.XXXXXX ~/.zshrc
 
 ```text
 install.sh                安装入口、交互选择、下载与配置逻辑
-.p10k.zsh                 Powerlevel10k 预设
+.p10k.zsh                 Powerlevel10k Pretty 预设
+.p10k-plain.zsh           Powerlevel10k Plain 预设（默认，无需特殊字体）
+tests/installer-contracts.sh  参数、授权、配置与外观契约测试
+tests/installer-integration.sh  普通用户、真实安装集成检查（仅 Linux CI）
+tests/prompt-pty.py       真实交互式 Zsh 提示符检查（PTY）
 README.md / README_EN.md  中英文使用说明
 .github/workflows/ci.yml  ShellCheck 与 Linux 容器安装检查
 .editorconfig             编辑器格式约定
@@ -254,9 +258,15 @@ LICENSE                   MIT 许可证
 
 ```bash
 bash -n install.sh
+bash -n tests/installer-contracts.sh
+bash tests/installer-contracts.sh all
 zsh -n .p10k.zsh
-shellcheck --severity=warning install.sh
+zsh -n .p10k-plain.zsh
+shellcheck --severity=warning install.sh tests/installer-contracts.sh tests/installer-integration.sh
 ```
+
+`tests/installer-integration.sh` 需要普通用户与可用 PTY，只能在 Linux CI 中运行；
+它与本仓库的 CI 结果都需实际执行后才能视为通过。
 
 ## 许可证
 

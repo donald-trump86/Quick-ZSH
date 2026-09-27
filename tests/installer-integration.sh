@@ -43,6 +43,14 @@ if timeout 30 bash "$repo_dir/install.sh" --unattended > "$case_dir/rejected.log
   echo 'Unconsented repeat unexpectedly succeeded' >&2
   exit 1
 fi
+# Assert the refusal came from the consent gate. Without this, an unrelated
+# early failure (dependency precheck, odd target path, network error) would
+# also exit non-zero and leave the files untouched, passing vacuously.
+grep -q 'requires --apply-preset' "$case_dir/rejected.log" || {
+  echo 'Unconsented repeat did not fail at the consent gate:' >&2
+  tail -n 20 "$case_dir/rejected.log" >&2
+  exit 1
+}
 cmp "$case_dir/original.zshrc" "$HOME/.zshrc"
 cmp "$case_dir/original.p10k.zsh" "$HOME/.p10k.zsh"
 

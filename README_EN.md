@@ -81,7 +81,7 @@ Then select a profile:
 | `2` Pretty | Powerlevel10k Rainbow + all three plugins | Skip by default; optional independently |
 | `3` Custom | Choose individually | Choose individually |
 
-Custom setup enables the theme and plugins by default; font installation is off by default but can be independently enabled with `--with-font` or `INSTALL_FONT=1` (an existing environment choice is retained in the interactive profile menu). Invalid input prompts again, and closed input cancels installation. If any target configuration exists, the installer first lists targets and possible component updates and asks for permission (default no); refusal exits nonzero before downloads.
+Custom setup enables the theme and plugins by default; font installation is off by default but can be enabled with `--with-font`. Custom mode re-prompts every option and therefore ignores `INSTALL_FONT` from the environment; only the interactive Plain/Pretty choices retain an environment value that was already set. Invalid input prompts again, and closed input cancels installation. If any target configuration exists, the installer first lists targets and possible component updates and asks for permission (default no); refusal exits nonzero before downloads.
 
 Existing options remain available for scripts and CI:
 
@@ -199,11 +199,11 @@ The installer never invokes a package manager; missing dependencies produce admi
 
 ## Configuration and backups
 
-Only after consent for existing targets does the installer download or update component repositories, prepare configuration, and write targets; repeated runs still require consent. It creates separate `.bak.YYYYMMDD_HHMMSS.XXXXXX` file backups before modifying an existing `~/.zshrc` or replacing `~/.p10k.zsh`. The suffix prevents same-second collisions; older backups can be restored. These file-level backups are **not** whole-system rollback and do not undo repository updates or guarantee atomic replacement across both files. If part of an installation fails, inspect its status and restore affected files individually.
+Only after consent for existing targets does the installer download or update component repositories, prepare configuration, and write targets; repeated runs still require consent. It creates separate `.bak.YYYYMMDD_HHMMSS.XXXXXX` file backups before modifying an existing `~/.zshrc` or replacing `~/.p10k.zsh`. The suffix prevents same-second collisions; only backups with that timestamped, suffixed name are listed for restore. These file-level backups are **not** whole-system rollback and do not undo repository updates or guarantee atomic replacement across both files. If part of an installation fails, inspect its status and restore affected files individually.
 
 Existing plugin declarations, comments, aliases, and other user configuration are retained. A managed component block before Oh My Zsh initialization merges the built-in `git` and selected plugins into your list and removes duplicates. For example, `docker` and `kubectl` remain enabled if you already have `plugins=(git docker kubectl)`. Disabling autosuggestions only removes `zsh-autosuggestions` from the final loaded list. `--plugins=none` disables the three optional plugins provided by this project while retaining custom plugins. Disabling a component does not delete downloaded directories.
 
-Enabling Powerlevel10k selects its theme. If `~/.p10k.zsh` already exists, setup asks whether to replace it; Enter keeps it, and unattended mode keeps it automatically. Replacement requires an affirmative answer, `--overwrite-p10k`, or `OVERWRITE_P10K=1`, and creates a backup first. A fresh installation without this file uses the bundled preset.
+Enabling Powerlevel10k applies the selected Plain or Pretty preset. If `~/.p10k.zsh` already exists, the whole installation first requires explicit consent; once authorized, the selected preset is applied by default and the previous file is backed up. Use `--keep-p10k` (or `OVERWRITE_P10K=0`) to retain the existing file instead: the result is then a custom appearance and is not reported as a standard preset. `--overwrite-p10k` alone does not authorize modifying an existing `~/.zshrc`. If the preset file does not exist, it is created. Targets that are symbolic links (including broken links), directories or other non-regular files, as well as a `ZDOTDIR` that differs from `HOME`, are refused and nothing is installed; `--apply-preset` does not override this. Existing user configuration, system startup files, or user code may still change the final appearance, so the actual effect of arbitrary custom code is not guaranteed.
 
 Run `bash install.sh` and choose `Restore a configuration backup` from the action menu shown when backups exist, or run:
 
@@ -233,17 +233,21 @@ Run `p10k configure` inside Zsh, or edit `~/.p10k.zsh`.
 
 **Can I install without administrator privileges?**
 
-If `zsh`, `git`, and `curl` are already available, use `--skip-chsh` to configure the current user environment. Ask an administrator to install any missing system dependencies first.
+If `zsh`, `git`, and `curl` are already available, run it as your own user; the installer never uses `sudo` or `doas` and does not change your login shell. Ask an administrator to install any missing system dependencies first.
 
 **Why did the installer not switch to Zsh?**
 
-Unattended execution and sessions without a terminal do not switch automatically. Run `zsh` in your terminal. To change your login shell, run `chsh -s "$(command -v zsh)"` and log in again.
+No mode ever switches the login shell automatically; start Zsh by running `zsh`. Only an explicit `--chsh` requests changing your login shell, and it is attempted only with an interactive terminal, only when the target Zsh is listed in `/etc/shells`, and only when system account policy allows it, without elevation. Otherwise the failure is reported and the installed environment and the login-shell result are shown separately. You can also run `chsh -s "$(command -v zsh)"` yourself and log in again.
 
 ## Repository structure and checks
 
 ```text
 install.sh                Installer, interactive selection, downloads, and configuration
-.p10k.zsh                 Powerlevel10k preset
+.p10k.zsh                 Powerlevel10k Pretty preset
+.p10k-plain.zsh           Powerlevel10k Plain preset (default, no special font)
+tests/installer-contracts.sh  Argument, consent, configuration, and appearance contracts
+tests/installer-integration.sh  Ordinary-user, real-installation checks (Linux CI only)
+tests/prompt-pty.py       Real interactive Zsh prompt checks (PTY)
 README.md / README_EN.md  Chinese and English documentation
 .github/workflows/ci.yml  ShellCheck and Linux container installation checks
 .editorconfig             Editor formatting conventions
@@ -254,9 +258,15 @@ Local static checks:
 
 ```bash
 bash -n install.sh
+bash -n tests/installer-contracts.sh
+bash tests/installer-contracts.sh all
 zsh -n .p10k.zsh
-shellcheck --severity=warning install.sh
+zsh -n .p10k-plain.zsh
+shellcheck --severity=warning install.sh tests/installer-contracts.sh tests/installer-integration.sh
 ```
+
+`tests/installer-integration.sh` requires an ordinary user and a usable PTY, so it runs only in
+the Linux CI; it and this repository's CI results count as verified only after actual execution.
 
 ## License
 

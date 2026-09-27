@@ -140,8 +140,12 @@ Core Options:
   -a, --all                   Install all components (Powerlevel10k + 3 Plugins + Meslo Fonts)
   -c, --custom                Interactive custom setup (choose individual components)
   -u, -y, --yes, --unattended Run in non-interactive / automated mode
-  --skip-chsh                 Skip changing the default login shell to zsh
+  --skip-chsh                 Compatibility no-op; the login shell is never
+                              changed unless --chsh is given
   --chsh                      Request changing the current user's login shell to zsh
+                              (interactive terminal only, requires the target in
+                              /etc/shells, never elevates; cannot prompt in
+                              unattended mode)
   --preset=plain|pretty       Prompt appearance (default: plain, no special font required)
   --apply-preset              Allow applying the selected preset to existing configuration
   --restore                   Interactively restore a .zshrc or .p10k.zsh backup and exit
@@ -150,8 +154,10 @@ Core Options:
 Theme Selection:
   --with-p10k, --p10k         Enable Powerlevel10k theme (default: enabled)
   --no-p10k, --skip-p10k      Disable Powerlevel10k theme (uses standard OMZ theme)
-  --overwrite-p10k            Replace an existing .p10k.zsh after backing it up
-  --keep-p10k                 Keep an existing .p10k.zsh without prompting (default unattended)
+  --overwrite-p10k            Apply the selected preset to an existing .p10k.zsh
+                              (the default once installation is authorized)
+  --keep-p10k                 Retain an existing .p10k.zsh; the result is a
+                              custom appearance, not a standard preset
 
 Plugin Selection:
   --plugins=<list>            Specify plugins to enable (comma-separated: autosuggestions,syntax-highlighting,completions,all,none)
@@ -429,7 +435,7 @@ interactive_menu() {
   if [[ "$CUSTOM_INTERACTIVE" != "1" ]]; then
     printf " ${BOLD}Please select an installation profile:${RESET}\n"
     printf "  ${GREEN}[1]${RESET} ${BOLD}Plain${RESET}  : Powerlevel10k ASCII + All 3 Plugins (No Fonts; ${CYAN}Default${RESET})\n"
-    printf "  ${GREEN}[2]${RESET} ${BOLD}Pretty${RESET} : Powerlevel10k Rainbow + All 3 Plugins (No Fonts)\n"
+    printf "  ${GREEN}[2]${RESET} ${BOLD}Pretty${RESET} : Powerlevel10k Rainbow + All 3 Plugins (No Fonts by Default)\n"
     printf "  ${GREEN}[3]${RESET} ${BOLD}Custom${RESET} : Choose theme, plugins, and fonts individually\n"
     printf "\n"
     local choice=""
