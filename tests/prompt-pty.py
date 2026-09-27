@@ -146,6 +146,15 @@ class Shell:
         os.write(self.fd, b"(exit 4242)\n")
         return self.collect(lambda text: True, timeout=12)
 
+    def wait_until(self, expression, timeout, description):
+        """Poll a Zsh expression until true. Bounded, and loud on timeout."""
+        try:
+            self.run(f"while ! {expression}; do sleep 1; done", timeout=timeout)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"Timed out after {timeout}s waiting for {description}: {exc}"
+            ) from exc
+
 
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.DEVNULL,
@@ -195,6 +204,15 @@ def main(mode):
             )
             if "__QZ_LOAD__:1:1:1:1:1:1" not in loaded:
                 raise AssertionError(f"Theme/plugins/ZLE/completion not loaded: {loaded!r}")
+            # P10k renders the vcs segment from its gitstatus daemon, which
+            # installs a precompiled binary on the very first prompt. Wait for
+            # the daemon to be live before asserting on branch text, otherwise
+            # a slow first download looks like a missing vcs segment.
+            shell.wait_until(
+                "(( $+GITSTATUS_DAEMON_PID_POWERLEVEL9K ))",
+                timeout=240,
+                description="P10k gitstatus daemon to start",
+            )
             ordinary_prompt = shell.run("cd -- " + shlex.quote(str(ordinary)))
             if "ordinary" not in ordinary_prompt:
                 raise AssertionError(f"Directory not rendered: {ordinary_prompt!r}")
