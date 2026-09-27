@@ -16,7 +16,6 @@ INSTALL_FONT="${INSTALL_FONT:-0}"
 UNATTENDED="${UNATTENDED:-0}"
 SKIP_CHSH="${SKIP_CHSH:-0}"
 GH_MIRROR_PREFIX="${GH_MIRROR_PREFIX:-https://ghfast.top/}"
-BACKUP_ZSHRC=""
 LAST_BACKUP=""
 OVERWRITE_P10K="${OVERWRITE_P10K:-}"
 RESTORE_BACKUP=0
@@ -1158,12 +1157,12 @@ apply_configuration() {
     if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]] || ! mv -f "$candidate" "$target"; then
       CONFIG_STATUS=failed
       log_error "Configuration replacement failed for $target."
-      local written
+      local written missing
       for written in "${CONFIG_WRITTEN[@]}"; do log_error "Written: $written"; done
-      for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
-        target="${CONFIG_TARGETS[index]}"
+      for ((missing=0; missing<${#CONFIG_TARGETS[@]}; missing++)); do
+        target="${CONFIG_TARGETS[missing]}"
         if [[ ${CONFIG_WRITTEN[*]} != *"$target"* ]]; then log_error "Not written: $target"; fi
-        backup="${CONFIG_BACKUPS[index]}"
+        backup="${CONFIG_BACKUPS[missing]}"
         [[ -z "$backup" ]] || log_error "Restore $target from $backup if needed."
       done
       return 1

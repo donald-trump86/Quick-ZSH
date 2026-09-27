@@ -22,7 +22,8 @@ jobs:
   matrix-test:
     name: Test on ${{ matrix.os }}
     runs-on: ubuntu-latest
-    needs: shellcheck
+    # Deliberately not blocked by the lint job: an independent real-environment
+    # result is more useful than no result when a lint finding is present.
     strategy:
       fail-fast: false
       matrix:
