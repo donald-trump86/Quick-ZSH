@@ -333,11 +333,7 @@ case_test_authorization_before_mutations() {
   APPLY_PRESET=0
   authorize_configuration
   [[ "$CONFIG_AUTHORIZED" == 1 ]]
-  if main --unattended --chsh; then
-    printf 'unsupported --chsh request succeeded\n' >&2
-    return 1
-  fi
-  assert_no_gate_mutations || { printf 'shell request reached a side effect\n' >&2; return 1; }
+  assert_no_gate_mutations
 }
 
 case_test_consent_target_summary() {
@@ -839,6 +835,167 @@ run_appearance() {
   run_case test_preset_reload
 }
 
+# --- explicit login shell switching ---------------------------------------
+
+shell_fixture() {
+  mkdir -p "$CASE_ROOT/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$CASE_ROOT/bin/zsh"
+  printf '#!/bin/sh\nprintf "chsh:%%s\\n" "$*" >> "$TRACE"\nexit 1\n' > "$CASE_ROOT/bin/chsh"
+  chmod +x "$CASE_ROOT/bin/zsh" "$CASE_ROOT/bin/chsh"
+  ln -s "$(command -v cat)" "$CASE_ROOT/bin/cat"
+  ln -s "$(command -v rm)" "$CASE_ROOT/bin/rm"
+  PATH="$CASE_ROOT/bin"
+  SHELL_TEST_LOGIN=/bin/bash
+  SHELL_ALLOWED=1
+  SHELL_TEST_CHSH_EXIT=0
+  SHELL_CHSH_MISSING=0
+  PROBES="$CASE_ROOT/probes"
+  : > "$PROBES"
+  # All account queries, allow-list checks, shell changes, and privilege
+  # escalation are replaced in this case; no real chsh can ever be called.
+  command() {
+    printf 'command:%s\n' "$*" >> "$PROBES"
+    if [[ "$*" == '-v chsh' && "$SHELL_CHSH_MISSING" == 1 ]]; then return 1; fi
+    builtin command "$@"
+  }
+  id() { printf 'id:%s\n' "$*" >> "$PROBES"; [[ "$*" == -un ]] && printf 'fixture\n'; }
+  getent() {
+    printf 'getent:%s\n' "$*" >> "$PROBES"
+    [[ "$*" == 'passwd fixture' ]] && printf 'fixture:x:1000:1000::/home/fixture:%s\n' "$SHELL_TEST_LOGIN"
+  }
+  shell_is_allowed() {
+    printf 'allow:%s\n' "$*" >> "$PROBES"
+    [[ "$*" == "$CASE_ROOT/bin/zsh" && "$SHELL_ALLOWED" == 1 ]]
+  }
+  chsh() {
+    printf 'chsh:%s\n' "$*" >> "$TRACE"
+    [[ "$SHELL_TEST_CHSH_EXIT" == 0 ]]
+  }
+  sudo() { printf 'sudo:%s\n' "$*" >> "$TRACE"; return 1; }
+  doas() { printf 'doas:%s\n' "$*" >> "$TRACE"; return 1; }
+}
+
+assert_no_privileged_shell_change() {
+  [[ "$(< "$TRACE")" != *sudo:* && "$(< "$TRACE")" != *doas:* ]]
+  [[ "$(< "$TRACE")" != *'/etc/shells'* ]]
+}
+
+case_test_shell_switch_outcomes() {
+  shell_fixture
+  CHSH_REQUESTED=0
+  change_default_shell
+  [[ "$SHELL_CHANGE_STATUS" == unchanged && ! -s "$TRACE" && ! -s "$PROBES" ]]
+
+  CHSH_REQUESTED=1
+  SHELL_TEST_LOGIN=/usr/bin/zsh
+  change_default_shell
+  [[ "$SHELL_CHANGE_STATUS" == already-zsh && ! -s "$TRACE" ]]
+  [[ "$(< "$PROBES")" != *allow:* ]]
+
+  SHELL_TEST_LOGIN=/bin/bash
+  : > "$TRACE"
+  : > "$PROBES"
+  SHELL_ALLOWED=0
+  TTY_INPUT="$CASE_ROOT/terminal"
+  UNATTENDED=0
+  if change_default_shell > "$CASE_ROOT/output" 2>&1; then return 1; fi
+  [[ "$SHELL_CHANGE_STATUS" == failed && ! -s "$TRACE" ]]
+  [[ "$(< "$PROBES")" == *allow:* && "$(< "$CASE_ROOT/output")" == *'/etc/shells'* ]]
+
+  SHELL_ALLOWED=1
+  SHELL_CHSH_MISSING=1
+  : > "$PROBES"
+  if change_default_shell > "$CASE_ROOT/output" 2>&1; then return 1; fi
+  [[ "$SHELL_CHANGE_STATUS" == failed && ! -s "$TRACE" ]]
+  [[ "$(< "$CASE_ROOT/output")" == *chsh* ]]
+
+  SHELL_CHSH_MISSING=0
+  : > "$PROBES"
+  change_default_shell
+  [[ "$SHELL_CHANGE_STATUS" == changed ]]
+  [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
+  assert_no_privileged_shell_change
+
+  : > "$TRACE"
+  SHELL_TEST_CHSH_EXIT=1
+  if change_default_shell > "$CASE_ROOT/output" 2>&1; then return 1; fi
+  [[ "$SHELL_CHANGE_STATUS" == failed ]]
+  [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'chsh failed'* ]]
+  assert_no_privileged_shell_change
+
+  for mode in unattended no-terminal; do
+    : > "$TRACE"
+    : > "$PROBES"
+    TTY_INPUT="$CASE_ROOT/terminal"
+    UNATTENDED=0
+    if [[ "$mode" == unattended ]]; then UNATTENDED=1; else TTY_INPUT=""; fi
+    if change_default_shell > "$CASE_ROOT/output" 2>&1; then return 1; fi
+    [[ "$SHELL_CHANGE_STATUS" == failed && ! -s "$TRACE" ]]
+    [[ "$(< "$CASE_ROOT/output")" == *'manually'* ]]
+    assert_no_privileged_shell_change
+  done
+}
+
+case_test_shell_main_summary() {
+  shell_fixture
+  check_dependencies() { return 0; }
+  setup_interactive_input() { TTY_INPUT="$CASE_ROOT/terminal"; }
+  select_download_source() { :; }
+  install_oh_my_zsh() { return 0; }
+  install_themes_and_plugins() { return 0; }
+  prepare_configuration() { CONFIG_STATUS=staged; return 0; }
+  apply_configuration() {
+    printf 'installed\n' > "$HOME/.zshrc"
+    CONFIG_WRITTEN=("$HOME/.zshrc")
+    CONFIG_STATUS=applied
+  }
+  SHELL_TEST_CHSH_EXIT=1
+  local status=0
+  main --chsh --no-p10k --plugins=none > "$CASE_ROOT/output" 2>&1 || status=$?
+  trap 'cleanup_temporary; rm -rf -- "$CASE_ROOT"' EXIT
+  [[ "$status" -ne 0 ]]
+  [[ "$COMPONENT_STATUS" == installed && "$CONFIG_STATUS" == applied && "$SHELL_CHANGE_STATUS" == failed ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'environment installed'* && "$(< "$CASE_ROOT/output")" == *'login shell not switched'* ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'chsh -s'* && -f "$HOME/.zshrc" ]]
+  [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
+  assert_no_privileged_shell_change
+
+  SHELL_TEST_CHSH_EXIT=0
+  : > "$TRACE"
+  status=0
+  main --chsh --unattended --apply-preset --no-p10k --plugins=none > "$CASE_ROOT/output" 2>&1 || status=$?
+  trap 'cleanup_temporary; rm -rf -- "$CASE_ROOT"' EXIT
+  [[ "$status" -ne 0 ]]
+  [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && "$SHELL_CHANGE_STATUS" == failed ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'environment installed'* && "$(< "$CASE_ROOT/output")" == *'login shell not switched'* ]]
+  [[ ! -s "$TRACE" ]]
+  assert_no_privileged_shell_change
+
+  UNATTENDED=0
+  : > "$TRACE"
+  status=0
+  main --chsh --apply-preset --no-p10k --plugins=none > "$CASE_ROOT/output" 2>&1 || status=$?
+  trap 'cleanup_temporary; rm -rf -- "$CASE_ROOT"' EXIT
+  [[ "$status" -eq 0 && "$SHELL_CHANGE_STATUS" == changed && "$CONFIG_STATUS" == applied ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'login shell changed'* ]]
+  [[ "$(< "$TRACE")" == "chsh:-s $CASE_ROOT/bin/zsh" ]]
+  assert_no_privileged_shell_change
+
+  SHELL_TEST_LOGIN=/bin/zsh
+  : > "$TRACE"
+  status=0
+  main --chsh --apply-preset --no-p10k --plugins=none > "$CASE_ROOT/output" 2>&1 || status=$?
+  trap 'cleanup_temporary; rm -rf -- "$CASE_ROOT"' EXIT
+  [[ "$status" -eq 0 && "$SHELL_CHANGE_STATUS" == already-zsh && "$CONFIG_STATUS" == applied ]]
+  [[ "$(< "$CASE_ROOT/output")" == *'login shell is already Zsh'* && ! -s "$TRACE" ]]
+}
+
+run_shell() {
+  run_case test_shell_switch_outcomes
+  run_case test_shell_main_summary
+}
+
 # --- dispatch --------------------------------------------------------------
 
 run_config() {
@@ -880,10 +1037,8 @@ main() {
       gate) run_gate ;;
       config) run_config ;;
       appearance) run_appearance ;;
-      shell|all)
-        printf 'group "%s" is not implemented yet.\n' "$group" >&2
-        exit 1
-        ;;
+      shell) run_shell ;;
+      all) run_gate; run_config; run_appearance; run_shell ;;
       *) usage; exit 1 ;;
     esac
   done

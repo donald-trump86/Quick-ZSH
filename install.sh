@@ -46,6 +46,7 @@ CONFIG_STATUS=not-applied
 COMPONENT_STATUS=not-started
 FONT_STATUS=not-started
 CUSTOM_APPEARANCE=0
+SHELL_CHANGE_STATUS=unchanged
 
 # Track explicit p10k overwrite choices so conflicting flags can be rejected.
 KEEP_P10K_PASSED=0
@@ -1217,12 +1218,62 @@ install_fonts() {
 }
 
 # ------------------------------------------------------------------------------
+# Optional current-user login shell change
+# ------------------------------------------------------------------------------
+shell_is_allowed() {
+  [[ -r /etc/shells ]] && grep -Fxq -- "$1" /etc/shells
+}
+
+change_default_shell() {
+  if [[ "$CHSH_REQUESTED" != 1 ]]; then
+    SHELL_CHANGE_STATUS=unchanged
+    return 0
+  fi
+
+  SHELL_CHANGE_STATUS=failed
+  local zsh_bin username account current_shell
+  zsh_bin="$(command -v zsh)" || { log_error 'Zsh is unavailable; login shell not switched.'; return 1; }
+  [[ "$zsh_bin" == /* && -x "$zsh_bin" ]] || { log_error 'Zsh is not an executable path; login shell not switched.'; return 1; }
+  username="$(id -un)" || { log_error 'Cannot identify the current user; login shell not switched.'; return 1; }
+  account="$(getent passwd "$username" 2>/dev/null || id -P "$username" 2>/dev/null)" || { log_error 'Cannot read the current user login shell; change it manually.'; return 1; }
+  current_shell="${account##*:}"
+  [[ -n "$current_shell" ]] || { log_error 'Current login shell is unknown; change it manually.'; return 1; }
+  if [[ "${current_shell##*/}" == zsh ]]; then
+    SHELL_CHANGE_STATUS=already-zsh
+    log_info 'Current user already has Zsh as the login shell.'
+    return 0
+  fi
+  if [[ "$UNATTENDED" == 1 || -z "$TTY_INPUT" ]]; then
+    log_error 'Login shell not switched: unattended or no terminal; run chsh manually after installation.'
+    return 1
+  fi
+  if ! shell_is_allowed "$zsh_bin"; then
+    log_error "Login shell not switched: $zsh_bin is not listed in /etc/shells; ask an administrator to allow it."
+    return 1
+  fi
+  if ! command -v chsh >/dev/null 2>&1; then
+    log_error 'Login shell not switched: chsh is unavailable; ask an administrator for help.'
+    return 1
+  fi
+  if ! chsh -s "$zsh_bin"; then
+    log_error 'Login shell not switched: chsh failed (possibly refused by PAM or account policy).'
+    return 1
+  fi
+  SHELL_CHANGE_STATUS=changed
+  log_success 'Current user login shell changed to Zsh; log in again to use it.'
+}
+
+# ------------------------------------------------------------------------------
 # Summary Output
 # ------------------------------------------------------------------------------
 print_summary() {
   printf "\n"
   if [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && ( "$INSTALL_FONT" != 1 || "$FONT_STATUS" == installed ) ]]; then
-    printf "${GREEN}${BOLD}Quick-ZSH Installation Complete!${RESET}\n"
+    if [[ "$CHSH_REQUESTED" == 1 && "$SHELL_CHANGE_STATUS" == failed ]]; then
+      printf 'Quick-ZSH environment installed; login shell not switched.\n'
+    else
+      printf "${GREEN}${BOLD}Quick-ZSH Installation Complete!${RESET}\n"
+    fi
   else
     printf 'Quick-ZSH installation incomplete: configuration %s, components %s.\n' "$CONFIG_STATUS" "$COMPONENT_STATUS"
     printf 'Components may already have been updated; inspect the messages above before retrying.\n'
@@ -1262,8 +1313,14 @@ print_summary() {
   fi
   printf "\n"
   printf " ${BOLD}Next Steps & Tips:${RESET}\n"
-  printf "  The login shell was not changed. Run zsh to start it manually.\n"
-  printf "  Decide for yourself whether to run: chsh -s \"\$(command -v zsh)\"\n"
+  case "$SHELL_CHANGE_STATUS" in
+    changed) printf '  The login shell changed to Zsh; log in again to use it.\n' ;;
+    already-zsh) printf '  The login shell is already Zsh.\n' ;;
+    *)
+      printf '  The login shell was not changed. Run zsh to start it manually.\n'
+      printf '  To change it yourself after checking with your administrator: chsh -s "$(command -v zsh)"\n'
+      ;;
+  esac
   if [[ "$ENABLE_P10K" == "1" && "$CONFIG_STATUS" == applied ]]; then
     printf "  1. To re-configure Powerlevel10k styles at any time, run:\n"
     printf "     ${CYAN}${BOLD}p10k configure${RESET}\n\n"
@@ -1291,7 +1348,7 @@ print_summary() {
   elif [[ "$CONFIG_STATUS" == applied && "$ENABLE_P10K" == 1 ]]; then
     printf ' %s standard appearance applied.\n' "$PRESET"
   fi
-  [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && ( "$INSTALL_FONT" != 1 || "$FONT_STATUS" == installed ) ]]
+  [[ "$CONFIG_STATUS" == applied && "$COMPONENT_STATUS" == installed && ( "$INSTALL_FONT" != 1 || "$FONT_STATUS" == installed ) && ( "$CHSH_REQUESTED" != 1 || "$SHELL_CHANGE_STATUS" == changed || "$SHELL_CHANGE_STATUS" == already-zsh ) ]]
 }
 
 # ------------------------------------------------------------------------------
@@ -1324,10 +1381,6 @@ main() {
     log_error "Installation stopped before any change was made."
     return 1
   fi
-  if [[ "$CHSH_REQUESTED" == "1" ]]; then
-    log_error "Changing the login shell will be available in a later version; it was not changed."
-    return 1
-  fi
   if ! install_oh_my_zsh || ! install_themes_and_plugins; then
     COMPONENT_STATUS=failed
     log_error "Component installation/update failed; existing configuration was not changed."
@@ -1340,6 +1393,10 @@ main() {
     return 1
   fi
   if ! install_fonts; then
+    print_summary || true
+    return 1
+  fi
+  if ! change_default_shell; then
     print_summary || true
     return 1
   fi

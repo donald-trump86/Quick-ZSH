@@ -52,7 +52,7 @@ jobs:
       - name: Verify Installer Configuration Contracts
         shell: bash
         run: |
-          bash tests/installer-contracts.sh gate config appearance
+          bash tests/installer-contracts.sh all
 
       - name: Run Installer (First Run)
         shell: bash
