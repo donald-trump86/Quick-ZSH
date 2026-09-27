@@ -17,7 +17,7 @@ jobs:
 
       - name: Run ShellCheck
         run: |
-          shellcheck --severity=warning install.sh tests/installer-contracts.sh
+          shellcheck --severity=warning install.sh tests/installer-contracts.sh tests/installer-integration.sh
 
   matrix-test:
     name: Test on ${{ matrix.os }}
@@ -28,9 +28,9 @@ jobs:
       matrix:
         include:
           - os: "ubuntu:latest"
-            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh"
+            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh python3"
           - os: "debian:latest"
-            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh"
+            setup: "apt-get update && apt-get install -y curl git sudo ca-certificates zsh python3"
           - os: "archlinux:latest"
             setup: "pacman -Sy --noconfirm git curl sudo which ca-certificates diffutils zsh"
           - os: "fedora:latest"
@@ -53,6 +53,18 @@ jobs:
         shell: bash
         run: |
           bash tests/installer-contracts.sh all
+
+      # First-class Ubuntu/Debian acceptance environment: a real non-root
+      # account with a fresh HOME. The installer must work without sudo, so
+      # this user is deliberately created without the sudo group.
+      - name: Ordinary-User Installation and Prompt Integration
+        if: matrix.os == 'ubuntu:latest' || matrix.os == 'debian:latest'
+        shell: bash
+        run: |
+          useradd --create-home --shell /bin/bash quickzsh
+          cp -R . /tmp/quick-zsh-src
+          chown -R quickzsh:quickzsh /tmp/quick-zsh-src
+          su quickzsh -c 'bash /tmp/quick-zsh-src/tests/installer-integration.sh'
 
       - name: Run Installer (First Run)
         shell: bash

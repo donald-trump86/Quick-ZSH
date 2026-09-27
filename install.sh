@@ -453,7 +453,7 @@ interactive_menu() {
         ENABLE_AUTOSUGGESTIONS=1
         ENABLE_SYNTAX_HIGHLIGHTING=1
         ENABLE_COMPLETIONS=1
-        log_info "Profile selected: Pretty (Powerlevel10k Rainbow + all plugins, no fonts)."
+        log_info "Profile selected: Pretty (Powerlevel10k Rainbow + all plugins, no fonts by default)."
         return 0
         ;;
       3)
@@ -465,7 +465,7 @@ interactive_menu() {
         ENABLE_AUTOSUGGESTIONS=1
         ENABLE_SYNTAX_HIGHLIGHTING=1
         ENABLE_COMPLETIONS=1
-        log_info "Profile selected: Plain (Powerlevel10k ASCII + all plugins, no fonts)."
+        log_info "Profile selected: Plain (Powerlevel10k ASCII + all plugins, no fonts by default)."
         return 0
         ;;
     esac
