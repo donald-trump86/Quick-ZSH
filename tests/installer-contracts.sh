@@ -733,7 +733,9 @@ case_test_plain_preset_local_ascii_expansions() {
     [[ $POWERLEVEL9K_LEFT_PROMPT_ELEMENTS == "context dir vcs newline prompt_char" ]]
     [[ $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS == status ]]
     [[ $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
-    [[ $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING == true ]]
+    # Must stay unset: P10k renders an empty vcs segment in that mode, which
+    # would hide the Git branch the Plain preset is required to show.
+    [[ $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING != true ]]
     [[ $POWERLEVEL9K_INSTANT_PROMPT == off ]]
     local name side part state vi expected rendered
     for side in LEFT RIGHT; do
@@ -807,7 +809,7 @@ case_test_preset_reload() {
     [[ $POWERLEVEL9K_MODE == ascii && $POWERLEVEL9K_VCS_SHORTEN_DELIMITER == .. ]]
     [[ $POWERLEVEL9K_LEFT_PROMPT_ELEMENTS == "context dir vcs newline prompt_char" ]]
     [[ $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS == status ]]
-    [[ $POWERLEVEL9K_INSTANT_PROMPT == off && $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING == true ]]
+    [[ $POWERLEVEL9K_INSTANT_PROMPT == off && $POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING != true ]]
     [[ $POWERLEVEL9K_STATUS_OK_VISUAL_IDENTIFIER_EXPANSION == "" && $POWERLEVEL9K_STATUS_ERROR_VISUAL_IDENTIFIER_EXPANSION == "" ]]
     [[ $POWERLEVEL9K_PROMPT_CHAR_OK_VIINS_CONTENT_EXPANSION == ">" && $POWERLEVEL9K_PROMPT_CHAR_ERROR_VICMD_CONTENT_EXPANSION == "<" ]]
     [[ $POWERLEVEL9K_PROMPT_CHAR_OK_VIVIS_CONTENT_EXPANSION == V && $POWERLEVEL9K_PROMPT_CHAR_ERROR_VIOWR_CONTENT_EXPANSION == "^" ]]

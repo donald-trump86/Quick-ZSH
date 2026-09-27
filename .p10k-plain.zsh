@@ -17,7 +17,10 @@
   typeset -g POWERLEVEL9K_PROMPT_CHAR_{OK,ERROR}_VIVIS_CONTENT_EXPANSION='V'
   typeset -g POWERLEVEL9K_PROMPT_CHAR_{OK,ERROR}_VIOWR_CONTENT_EXPANSION='^'
   typeset -g POWERLEVEL9K_VCS_SHORTEN_DELIMITER='..'
-  typeset -g POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING=true
+  # Do NOT set POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING: P10k renders the
+  # vcs segment with empty content in that mode, so the branch would never be
+  # shown (upstream p10k.zsh:3893-3909). The gitstatus daemon is required for
+  # the vcs segment either way; it installs its helper on first prompt.
   typeset -g POWERLEVEL9K_STATUS_OK_VISUAL_IDENTIFIER_EXPANSION=
   typeset -g POWERLEVEL9K_STATUS_ERROR_VISUAL_IDENTIFIER_EXPANSION=
   typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
