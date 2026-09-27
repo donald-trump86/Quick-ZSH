@@ -501,13 +501,13 @@ case_test_read_only_zshrc_mode_preserved() {
   config_fixture
   chmod 0400 "$HOME/.zshrc"
   prepare_configuration
-  [[ "$(stat -f %Lp "$HOME/.zshrc" 2>/dev/null || stat -c %a "$HOME/.zshrc")" == 400 ]]
-  [[ "$(stat -f %Lp "${CONFIG_CANDIDATES[0]}" 2>/dev/null || stat -c %a "${CONFIG_CANDIDATES[0]}")" == 400 ]]
+  [[ "$(stat -c %a "$HOME/.zshrc" 2>/dev/null || stat -f %Lp "$HOME/.zshrc")" == 400 ]]
+  [[ "$(stat -c %a "${CONFIG_CANDIDATES[0]}" 2>/dev/null || stat -f %Lp "${CONFIG_CANDIDATES[0]}")" == 400 ]]
   apply_configuration
-  [[ "$(stat -f %Lp "$HOME/.zshrc" 2>/dev/null || stat -c %a "$HOME/.zshrc")" == 400 ]]
+  [[ "$(stat -c %a "$HOME/.zshrc" 2>/dev/null || stat -f %Lp "$HOME/.zshrc")" == 400 ]]
   grep -q 'myalias' "$HOME/.zshrc"
   local backup="${CONFIG_BACKUPS[0]}"
-  [[ -f "$backup" && "$(stat -f %Lp "$backup" 2>/dev/null || stat -c %a "$backup")" == 400 ]]
+  [[ -f "$backup" && "$(stat -c %a "$backup" 2>/dev/null || stat -f %Lp "$backup")" == 400 ]]
   cmp "$CASE_ROOT/expected.zshrc" "$backup"
 }
 
@@ -515,11 +515,11 @@ case_test_existing_p10k_mode_preserved() {
   config_fixture
   chmod 0644 "$HOME/.p10k.zsh"
   prepare_configuration
-  [[ "$(stat -f %Lp "${CONFIG_CANDIDATES[1]}" 2>/dev/null || stat -c %a "${CONFIG_CANDIDATES[1]}")" == 644 ]]
+  [[ "$(stat -c %a "${CONFIG_CANDIDATES[1]}" 2>/dev/null || stat -f %Lp "${CONFIG_CANDIDATES[1]}")" == 644 ]]
   apply_configuration
-  [[ "$(stat -f %Lp "$HOME/.p10k.zsh" 2>/dev/null || stat -c %a "$HOME/.p10k.zsh")" == 644 ]]
+  [[ "$(stat -c %a "$HOME/.p10k.zsh" 2>/dev/null || stat -f %Lp "$HOME/.p10k.zsh")" == 644 ]]
   grep -q POWERLEVEL9K_MODE=ascii "$HOME/.p10k.zsh"
-  [[ "$(stat -f %Lp "${CONFIG_BACKUPS[1]}" 2>/dev/null || stat -c %a "${CONFIG_BACKUPS[1]}")" == 644 ]]
+  [[ "$(stat -c %a "${CONFIG_BACKUPS[1]}" 2>/dev/null || stat -f %Lp "${CONFIG_BACKUPS[1]}")" == 644 ]]
   cmp "$CASE_ROOT/expected.p10k" "${CONFIG_BACKUPS[1]}"
 }
 
