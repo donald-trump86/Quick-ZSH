@@ -37,6 +37,8 @@ new_case() {
   TRACE="$CASE_ROOT/trace"
   mkdir -p "$CASE_HOME"
   : > "$TRACE"
+  # $HOME is redirected here, once, so a case can never reach the real home.
+  export HOME="$CASE_HOME"
   export CASE_NAME CASE_ROOT CASE_HOME TRACE
   unset APPLY_PRESET CHSH_REQUESTED PRESET CONFIG_AUTHORIZED SKIP_CHSH UNATTENDED
 }
@@ -143,9 +145,6 @@ add_present_command() {
 }
 
 case_test_missing_dependencies() {
-  # The preflight must never touch the real $HOME, so point it at the case home.
-  export HOME="$CASE_HOME"
-
   # --- zsh and git hidden, curl present: expect a non-zero, read-only refusal
   local bin="$CASE_ROOT/bin-missing"
   make_path_fixture "$bin"
@@ -220,6 +219,119 @@ case_test_missing_dependencies() {
   fi
 }
 
+# --- configuration target and consent gates ---------------------------------
+
+# Any call here proves the gate was passed before it should have been. These
+# stubs also make the main() check safe without downloads or shell changes.
+install_side_effect_stubs() {
+  install_oh_my_zsh() { printf '%s\n' install_oh_my_zsh >> "$TRACE"; return 1; }
+  install_themes_and_plugins() { printf '%s\n' install_themes_and_plugins >> "$TRACE"; return 1; }
+  install_fonts() { printf '%s\n' install_fonts >> "$TRACE"; return 1; }
+  configure_zshrc() { printf '%s\n' configure_zshrc >> "$TRACE"; return 1; }
+  configure_p10k() { printf '%s\n' configure_p10k >> "$TRACE"; return 1; }
+  change_default_shell() { printf '%s\n' change_default_shell >> "$TRACE"; return 1; }
+  enter_zsh_shell() { printf '%s\n' enter_zsh_shell >> "$TRACE"; return 1; }
+}
+
+assert_no_gate_mutations() {
+  [[ ! -s "$TRACE" ]] || return 1
+  ! compgen -G "$HOME/.zshrc.bak.*" >/dev/null || return 1
+  ! compgen -G "$HOME/.p10k.zsh.bak.*" >/dev/null || return 1
+  [[ ! -e "$HOME/.oh-my-zsh" ]] || return 1
+  [[ ! -e "$HOME/.local/share/fonts" ]] || return 1
+}
+
+case_test_target_edges() {
+  install_side_effect_stubs
+  local shape before after
+  for shape in dangling live directory zdotdir; do
+    rm -rf "$HOME/.zshrc"
+    unset ZDOTDIR
+    printf 'original\n' > "$CASE_ROOT/original"
+    case "$shape" in
+      dangling) ln -s "$CASE_ROOT/nope" "$HOME/.zshrc" ;;
+      live) ln -s "$CASE_ROOT/original" "$HOME/.zshrc" ;;
+      directory) mkdir "$HOME/.zshrc" ;;
+      zdotdir) export ZDOTDIR="$CASE_ROOT/other" ;;
+    esac
+    before="$(ls -la "$HOME")"
+    APPLY_PRESET=1
+    if check_configuration_targets; then
+      printf 'accepted forbidden target: %s\n' "$shape" >&2
+      return 1
+    fi
+    after="$(ls -la "$HOME")"
+    [[ "$before" == "$after" ]] || { printf 'target probe altered HOME: %s\n' "$shape" >&2; return 1; }
+    [[ "$(< "$CASE_ROOT/original")" == original ]]
+    assert_no_gate_mutations
+  done
+
+  unset ZDOTDIR
+  APPLY_PRESET=0
+  rm -rf "$HOME/.zshrc"
+  check_configuration_targets
+  [[ "${#CONFIG_EXISTING[@]}" -eq 0 ]]
+  : > "$HOME/.zshrc"
+  check_configuration_targets
+  [[ "${#CONFIG_EXISTING[@]}" -eq 1 && "${CONFIG_EXISTING[0]}" == "$HOME/.zshrc" ]]
+  [[ ! -s "$HOME/.zshrc" ]]
+  assert_no_gate_mutations
+}
+
+case_test_authorization_before_mutations() {
+  install_side_effect_stubs
+  check_dependencies() { return 0; }
+  printf 'export MARKER=original\n' > "$HOME/.zshrc"
+  cp "$HOME/.zshrc" "$CASE_ROOT/expected.zshrc"
+  if main --unattended --all; then
+    printf 'unattended existing config was accepted without consent\n' >&2
+    return 1
+  fi
+  cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  assert_no_gate_mutations || { printf 'side effects before authorization\n' >&2; return 1; }
+
+  local answer
+  UNATTENDED=0
+  APPLY_PRESET=0
+  check_configuration_targets
+  for answer in n '' y; do
+    printf '%s\n' "$answer" > "$CASE_ROOT/answer"
+    TTY_INPUT="$CASE_ROOT/answer"
+    CONFIG_AUTHORIZED=0
+    if [[ "$answer" == y ]]; then
+      authorize_configuration
+      [[ "$CONFIG_AUTHORIZED" == 1 ]]
+    else
+      if authorize_configuration; then
+        printf 'consent accepted for answer: <%s>\n' "$answer" >&2
+        return 1
+      fi
+      [[ "$CONFIG_AUTHORIZED" == 0 ]]
+    fi
+    cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+    assert_no_gate_mutations
+  done
+
+  APPLY_PRESET=1
+  CONFIG_AUTHORIZED=0
+  authorize_configuration
+  [[ "$CONFIG_AUTHORIZED" == 1 ]]
+  cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  assert_no_gate_mutations
+
+  rm "$HOME/.zshrc"
+  check_configuration_targets
+  CONFIG_AUTHORIZED=0
+  APPLY_PRESET=0
+  authorize_configuration
+  [[ "$CONFIG_AUTHORIZED" == 1 ]]
+  if main --unattended --chsh; then
+    printf 'unsupported --chsh request succeeded\n' >&2
+    return 1
+  fi
+  assert_no_gate_mutations || { printf 'shell request reached a side effect\n' >&2; return 1; }
+}
+
 # --- dispatch --------------------------------------------------------------
 
 run_gate() {
@@ -227,6 +339,8 @@ run_gate() {
   run_case test_bash_c_arguments
   run_case test_unknown_and_conflicting_options
   run_case test_missing_dependencies
+  run_case test_target_edges
+  run_case test_authorization_before_mutations
 }
 
 main() {

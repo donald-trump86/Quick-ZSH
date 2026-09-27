@@ -741,6 +741,65 @@ check_dependencies() {
 }
 
 # ------------------------------------------------------------------------------
+# Read-only configuration and consent gates
+# ------------------------------------------------------------------------------
+check_configuration_targets() {
+  if [[ -n "${ZDOTDIR+x}" && "$ZDOTDIR" != "$HOME" ]]; then
+    log_error "ZDOTDIR differs from HOME; non-default configuration directories are not supported."
+    return 1
+  fi
+
+  CONFIG_TARGETS=("$HOME/.zshrc")
+  [[ "$ENABLE_P10K" != "1" ]] || CONFIG_TARGETS+=("$HOME/.p10k.zsh")
+  CONFIG_EXISTING=()
+  local target
+  for target in "${CONFIG_TARGETS[@]}"; do
+    if [[ -L "$target" ]]; then
+      log_error "Refusing to automatically take over symbolic link: $target"
+      return 1
+    elif [[ -e "$target" && ! -f "$target" ]]; then
+      log_error "Configuration target is not a regular file: $target"
+      return 1
+    elif [[ -f "$target" ]]; then
+      log_info "Existing configuration target: $target"
+      CONFIG_EXISTING+=("$target")
+    else
+      log_info "Configuration target does not exist: $target"
+    fi
+  done
+}
+
+authorize_configuration() {
+  if [[ ${#CONFIG_EXISTING[@]} -eq 0 ]]; then
+    CONFIG_AUTHORIZED=1
+    return 0
+  fi
+
+  log_info "Existing configuration files to be modified:"
+  local target consent=0
+  for target in "${CONFIG_EXISTING[@]}"; do
+    printf '  %s\n' "$target"
+  done
+  log_info "This may install or update Oh My Zsh, Powerlevel10k and selected plugins, including repositories under ~/.oh-my-zsh."
+  if [[ "$APPLY_PRESET" == "1" ]]; then
+    log_info "Authorized by --apply-preset."
+    CONFIG_AUTHORIZED=1
+    return 0
+  fi
+  if [[ -n "$TTY_INPUT" && "$UNATTENDED" != "1" ]]; then
+    prompt_yes_no consent "Apply the Quick-ZSH preset to the files listed above? A backup will be kept." 0
+    if [[ "$consent" == "1" ]]; then
+      CONFIG_AUTHORIZED=1
+      return 0
+    fi
+    log_info "No configuration was applied."
+    return 1
+  fi
+  log_error "Existing configuration requires --apply-preset or an interactive terminal."
+  return 1
+}
+
+# ------------------------------------------------------------------------------
 # Oh My Zsh Installation
 # ------------------------------------------------------------------------------
 install_oh_my_zsh() {
@@ -1057,62 +1116,6 @@ install_fonts() {
 }
 
 # ------------------------------------------------------------------------------
-# Default Shell Configuration
-# ------------------------------------------------------------------------------
-change_default_shell() {
-  if [[ "$SKIP_CHSH" == "1" ]]; then
-    log_info "Skipping default shell change (--skip-chsh is set)."
-    return 0
-  fi
-
-  log_step "Checking and configuring default shell..."
-  local zsh_bin
-  zsh_bin="$(command -v zsh || true)"
-
-  if [[ -z "$zsh_bin" ]]; then
-    log_warn "zsh binary not found in PATH."
-    return 0
-  fi
-
-  # Ensure zsh is listed in /etc/shells if we have permission
-  if [[ -f /etc/shells ]] && ! grep -Fxq "$zsh_bin" /etc/shells 2>/dev/null; then
-    log_info "Adding $zsh_bin to /etc/shells..."
-    if [[ "$(id -u)" -eq 0 ]]; then
-      echo "$zsh_bin" >> /etc/shells
-    elif command -v sudo >/dev/null 2>&1; then
-      echo "$zsh_bin" | sudo tee -a /etc/shells >/dev/null 2>&1 || true
-    fi
-  fi
-
-  local current_user
-  current_user="$(id -un)"
-  local current_shell
-  current_shell="$(getent passwd "$current_user" 2>/dev/null | cut -d: -f7 || echo "${SHELL:-}")"
-
-  if [[ "$current_shell" == "$zsh_bin" ]] || [[ "$current_shell" == *"/zsh" ]]; then
-    log_success "Default shell is already zsh ($current_shell)."
-    return 0
-  fi
-
-  log_info "Changing default shell for $current_user to $zsh_bin..."
-  local chsh_success=0
-
-  if [[ "$(id -u)" -eq 0 ]]; then
-    chsh -s "$zsh_bin" "$current_user" 2>/dev/null && chsh_success=1 || chsh -s "$zsh_bin" 2>/dev/null && chsh_success=1 || true
-  else
-    chsh -s "$zsh_bin" 2>/dev/null && chsh_success=1 || true
-  fi
-
-  if [[ "$chsh_success" -eq 1 ]]; then
-    log_success "Default shell changed to $zsh_bin."
-  else
-    log_warn "Could not change default shell automatically (password or PAM restrictions)."
-    log_warn "To switch to zsh manually, run:"
-    printf "      ${BOLD}chsh -s %s${RESET}\n" "$zsh_bin"
-  fi
-}
-
-# ------------------------------------------------------------------------------
 # Summary Output
 # ------------------------------------------------------------------------------
 print_summary() {
@@ -1151,6 +1154,8 @@ print_summary() {
   fi
   printf "\n"
   printf " ${BOLD}Next Steps & Tips:${RESET}\n"
+  printf "  The login shell was not changed. Run zsh to start it manually.\n"
+  printf "  Decide for yourself whether to run: chsh -s \"\$(command -v zsh)\"\n"
   if [[ "$ENABLE_P10K" == "1" ]]; then
     printf "  1. To re-configure Powerlevel10k styles at any time, run:\n"
     printf "     ${CYAN}${BOLD}p10k configure${RESET}\n\n"
@@ -1160,28 +1165,6 @@ print_summary() {
   fi
   if [[ -n "$BACKUP_ZSHRC" ]]; then
     printf " ${DIM}Note: Your previous configuration was backed up to: %s${RESET}\n\n" "$BACKUP_ZSHRC"
-  fi
-}
-
-# ------------------------------------------------------------------------------
-# Automatic Shell Switching
-# ------------------------------------------------------------------------------
-enter_zsh_shell() {
-  if [[ "$UNATTENDED" == "1" ]]; then
-    return 0
-  fi
-
-  local zsh_bin
-  zsh_bin="$(command -v zsh || true)"
-  if [[ -z "$zsh_bin" ]]; then
-    return 0
-  fi
-
-  # Check if running in an interactive terminal
-  if [[ -n "$TTY_INPUT" ]]; then
-    log_step "Entering new Zsh shell environment..."
-    log_info "Loading $HOME/.zshrc and switching into Zsh now..."
-    exec "$zsh_bin" -l
   fi
 }
 
@@ -1207,14 +1190,24 @@ main() {
     log_error "Installation stopped before any change was made."
     return 1
   fi
+  if ! check_configuration_targets; then
+    log_error "Installation stopped before any change was made."
+    return 1
+  fi
+  if ! authorize_configuration; then
+    log_error "Installation stopped before any change was made."
+    return 1
+  fi
+  if [[ "$CHSH_REQUESTED" == "1" ]]; then
+    log_error "Changing the login shell will be available in a later version; it was not changed."
+    return 1
+  fi
   install_oh_my_zsh
   install_themes_and_plugins
   configure_zshrc
   configure_p10k
   install_fonts
-  change_default_shell
   print_summary
-  enter_zsh_shell
 }
 
 main "$@"
