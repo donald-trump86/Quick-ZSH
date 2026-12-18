@@ -25,7 +25,7 @@ EOF
 # `main "$@"`, so the last line is stripped; this is the existing CI idiom.
 load_installer() {
   # shellcheck disable=SC1090
-  source <(sed '$d' "$INSTALLER")
+  source "$LOADER_FILE"
 }
 
 # Per-case isolation: fresh temp HOME, trace log, and a clean permission
@@ -36,6 +36,9 @@ new_case() {
   CASE_HOME="$CASE_ROOT/home"
   TRACE="$CASE_ROOT/trace"
   mkdir -p "$CASE_HOME"
+  # Bash 3.2's source command does not read process substitution output.
+  LOADER_FILE="$CASE_ROOT/installer-under-test.sh"
+  sed '$d' "$INSTALLER" > "$LOADER_FILE"
   : > "$TRACE"
   # $HOME is redirected here, once, so a case can never reach the real home.
   export HOME="$CASE_HOME"
@@ -71,7 +74,7 @@ expect_fail() {
 
 # Exercise remote invocation shapes: parse_args itself handles flag-shaped $0.
 probe_remote_shape() {
-  ( cd "$REPO_ROOT" && bash -c 'source <(sed "\$d" install.sh); parse_args "$@"; printf "%s|%s|%s\n" "$PRESET" "$APPLY_PRESET" "$CHSH_REQUESTED"' "$@" )
+  ( cd "$REPO_ROOT" && bash -c 'source "$1"; shift; parse_args "$@"; printf "%s|%s|%s\n" "$PRESET" "$APPLY_PRESET" "$CHSH_REQUESTED"' "$1" "$LOADER_FILE" "${@:2}" )
 }
 
 # --- gate cases ------------------------------------------------------------
@@ -106,6 +109,7 @@ case_test_bash_c_arguments() {
 case_test_unknown_and_conflicting_options() {
   expect_fail --preset=bogus
   expect_fail --nope
+  expect_fail --plugins=
   expect_fail --plugins=autosuggestions,bogus
   expect_fail --chsh --skip-chsh
   expect_fail --skip-chsh --chsh
@@ -116,7 +120,7 @@ case_test_unknown_and_conflicting_options() {
   # A permission inherited from the environment must not survive the script's
   # own initialisation. Inject it before the installer is sourced.
   local out
-  out="$( cd "$REPO_ROOT" && env APPLY_PRESET=1 CHSH_REQUESTED=1 bash -c 'source <(sed "\$d" install.sh); parse_args; printf "%s|%s\n" "$APPLY_PRESET" "$CHSH_REQUESTED"' )"
+  out="$( cd "$REPO_ROOT" && env APPLY_PRESET=1 CHSH_REQUESTED=1 bash -c 'source "$1"; parse_args; printf "%s|%s\n" "$APPLY_PRESET" "$CHSH_REQUESTED"' _ "$LOADER_FILE" )"
   [[ "$out" == "0|0" ]] || { printf 'inherited permissions leaked: %s\n' "$out" >&2; return 1; }
 }
 
@@ -276,6 +280,9 @@ case_test_target_edges() {
 
   unset ZDOTDIR
   APPLY_PRESET=0
+  export ZDOTDIR="$HOME//"
+  check_configuration_targets
+  unset ZDOTDIR
   rm -rf "$HOME/.zshrc"
   check_configuration_targets
   [[ "${#CONFIG_EXISTING[@]}" -eq 0 ]]
@@ -334,6 +341,26 @@ case_test_authorization_before_mutations() {
   authorize_configuration
   [[ "$CONFIG_AUTHORIZED" == 1 ]]
   assert_no_gate_mutations
+}
+
+case_test_zsh_custom_from_config() {
+  install_side_effect_stubs
+  printf 'export ZSH_CUSTOM=$HOME/.config/omz-custom\n' > "$HOME/.zshrc"
+  cp "$HOME/.zshrc" "$CASE_ROOT/expected.zshrc"
+  unset ZSH_CUSTOM
+
+  if check_configuration_targets >/dev/null 2>&1; then
+    printf 'accepted ZSH_CUSTOM set only by .zshrc\n' >&2
+    return 1
+  fi
+  cmp "$CASE_ROOT/expected.zshrc" "$HOME/.zshrc"
+  assert_no_gate_mutations
+
+  export ZSH_CUSTOM="$CASE_ROOT/omz-custom"
+  check_configuration_targets
+  render_zshrc "$CASE_ROOT/rendered"
+  grep -F 'export ZSH_CUSTOM=' "$CASE_ROOT/rendered" >/dev/null
+  grep -F "$ZSH_CUSTOM" "$CASE_ROOT/rendered" >/dev/null
 }
 
 case_test_consent_target_summary() {
@@ -468,6 +495,10 @@ case_test_keep_p10k_scope() {
   config_fixture
   OVERWRITE_P10K=0
   KEEP_P10K_PASSED=1
+  local consent_summary
+  consent_summary="$(authorize_configuration 2>&1)"
+  [[ "$consent_summary" == *"  modify: $HOME/.zshrc"* ]]
+  [[ "$consent_summary" != *"$HOME/.p10k.zsh"* ]]
   prepare_configuration
   [[ "${#CONFIG_TARGETS[@]}" -eq 1 ]]
   apply_configuration
@@ -481,6 +512,17 @@ case_test_keep_p10k_scope() {
   [[ "${#CONFIG_TARGETS[@]}" -eq 2 ]]
   apply_configuration
   [[ -f "$HOME/.p10k.zsh" ]]
+
+  rm "$HOME/.zshrc"
+  APPLY_PRESET=0
+  UNATTENDED=1
+  TTY_INPUT=""
+  CONFIG_AUTHORIZED=0
+  check_configuration_targets >/dev/null
+  authorize_configuration > "$CASE_ROOT/consent.out" 2>&1
+  out="$(< "$CASE_ROOT/consent.out")"
+  [[ "$CONFIG_AUTHORIZED" == 1 && "$out" == *"  create: $HOME/.zshrc"* ]]
+  [[ "$out" != *"$HOME/.p10k.zsh"* ]]
 }
 
 case_test_existing_non_git_component_fails() {
@@ -530,7 +572,7 @@ case_test_font_status_and_summary() {
   CONFIG_BACKUPS=("")
   INSTALL_FONT=1
   fc-cache() { return 0; }
-  download_file() { printf 'font fixture\n' > "$2"; }
+  download_file() { printf '\000\001\000\000font fixture\n' > "$2"; }
   install_fonts
   [[ "$FONT_STATUS" == installed ]]
   local out
@@ -551,6 +593,30 @@ case_test_font_status_and_summary() {
   apply_configuration() { CONFIG_STATUS=applied; return 0; }
   if out="$(main --unattended --with-font --no-p10k --plugins=none 2>&1)"; then return 1; fi
   [[ "$out" == *"configuration applied, components installed"* && "$out" == *"[NOT COMPLETE] MesloLGS NF Fonts"* && "$out" != *"Installation Complete"* ]]
+}
+
+case_test_font_content_validation() {
+  INSTALL_FONT=1
+  OSTYPE=linux-gnu
+  uname() { printf 'Linux\n'; }
+  local font_dir="$HOME/.local/share/fonts"
+  local font_path="$font_dir/MesloLGS NF Regular.ttf"
+  mkdir -p "$font_dir"
+  printf 'original font\n' > "$font_path"
+  cp "$font_path" "$CASE_ROOT/expected.font"
+  download_file() { printf '<html>not a font</html>\n' > "$2"; }
+  if install_fonts; then
+    printf 'accepted an HTML response as a font\n' >&2
+    return 1
+  fi
+  [[ "$FONT_STATUS" == failed ]]
+  cmp "$CASE_ROOT/expected.font" "$font_path"
+  ! compgen -G "$font_dir/*.candidate.*" >/dev/null
+
+  download_file() { printf '\000\001\000\000font fixture\n' > "$2"; }
+  install_fonts
+  [[ "$FONT_STATUS" == installed ]]
+  [[ "$(od -An -tx1 -N4 "$font_path" | tr -d ' \n')" == 00010000 ]]
 }
 
 case_test_download_failure_status() {
@@ -583,6 +649,56 @@ case_test_download_failure_status() {
   if clone_or_update remote "$CASE_ROOT/existing" fixture; then return 1; fi
   retry_download() { return 0; }
   if clone_or_update remote "$CASE_ROOT/existing" fixture; then return 1; fi
+}
+
+case_test_retry_switch_source() {
+  local attempts=0 urls="$CASE_ROOT/urls" prompts="$CASE_ROOT/prompts"
+  GH_MIRROR_PREFIX="https://mirror.invalid/"
+  TTY_INPUT="$CASE_ROOT/answer"
+  sleep() { :; }
+  prompt_yes_no() {
+    [[ "$1" == switch_source ]] || return 1
+    printf '%s\n' "$1" >> "$prompts"
+    printf -v "$1" '%s' 1
+  }
+  probe_switch() {
+    attempts=$((attempts + 1))
+    printf '%s\n' "$1" >> "$urls"
+    [[ "$attempts" -gt 3 ]]
+  }
+
+  USE_MIRROR=0
+  retry_download https://github.com/example/fixture probe_switch
+  [[ "$attempts" == 4 && "$USE_MIRROR" == 1 ]]
+  [[ "$(< "$urls")" == $'https://github.com/example/fixture\nhttps://github.com/example/fixture\nhttps://github.com/example/fixture\nhttps://mirror.invalid/https://github.com/example/fixture' ]]
+  [[ "$(< "$prompts")" == switch_source ]]
+
+  attempts=0
+  : > "$urls"
+  : > "$prompts"
+  USE_MIRROR=1
+  retry_download https://github.com/example/fixture probe_switch
+  [[ "$attempts" == 4 && "$USE_MIRROR" == 0 ]]
+  [[ "$(sed -n '1p' "$urls")" == "https://mirror.invalid/https://github.com/example/fixture" ]]
+  [[ "$(sed -n '4p' "$urls")" == "https://github.com/example/fixture" ]]
+  [[ "$(< "$prompts")" == switch_source ]]
+
+  attempts=0
+  : > "$urls"
+  : > "$prompts"
+  USE_MIRROR=0
+  probe_switch() {
+    attempts=$((attempts + 1))
+    printf '%s\n' "$1" >> "$urls"
+    return 1
+  }
+  if retry_download https://github.com/example/fixture probe_switch; then
+    printf 'exhausted switch retry unexpectedly succeeded\n' >&2
+    return 1
+  fi
+  [[ "$attempts" == 6 && "$(wc -l < "$prompts" | tr -d ' ')" == 1 ]]
+  [[ "$USE_MIRROR" == 1 ]]
+  [[ "$(sed -n '4p' "$urls")" == "https://mirror.invalid/https://github.com/example/fixture" ]]
 }
 
 # --- appearance cases ------------------------------------------------------
@@ -622,7 +738,7 @@ case_test_environment_font_menu() {
   for choice in 1 2; do
     printf '%s\n' "$choice" > "$CASE_ROOT/answer"
     env INSTALL_FONT=1 HOME="$CASE_HOME" bash -euo pipefail -c '
-      source <(sed '\''$d'\'' "$1")
+      source "$1"
       parse_args
       TTY_INPUT="$2"
       interactive_menu >/dev/null
@@ -632,7 +748,7 @@ case_test_environment_font_menu() {
       else
         [[ "$PRESET" == pretty ]]
       fi
-    ' -- "$INSTALLER" "$CASE_ROOT/answer" "$choice"
+    ' -- "$LOADER_FILE" "$CASE_ROOT/answer" "$choice"
   done
   [[ -z "$(ls -A "$CASE_HOME")" ]]
 }
@@ -679,6 +795,7 @@ case_test_common_config_identical() {
   local plain="$CASE_ROOT/plain.zshrc" pretty="$CASE_ROOT/pretty.zshrc"
   PRESET=plain render_zshrc "$plain"
   PRESET=pretty render_zshrc "$pretty"
+  grep -q 'Quick-ZSH Instant Prompt' "$pretty"
   grep -q 'plugins+=(zsh-syntax-highlighting)' "$plain"
   grep -q 'alias mine=kept' "$plain"
   grep -q 'alias mine=kept' "$pretty"
@@ -711,6 +828,22 @@ case_test_common_config_identical() {
   CUSTOM_APPEARANCE=1
   out="$(print_summary)"
   [[ "$out" == *"custom appearance retained"* && "$out" != *"standard appearance applied"* ]]
+}
+
+case_test_disabled_plugins_are_removed() {
+  local initial='plugins=(git docker zsh-autosuggestions zsh-syntax-highlighting zsh-completions)'
+  printf '%s\n' "$initial" > "$HOME/.zshrc"
+  ENABLE_AUTOSUGGESTIONS=0
+  ENABLE_SYNTAX_HIGHLIGHTING=0
+  ENABLE_COMPLETIONS=0
+  render_zshrc "$CASE_ROOT/rendered.zshrc"
+  sed -n '/^# >>> Quick-ZSH Components >>>$/,/^# <<< Quick-ZSH Components <<<$/p' \
+    "$CASE_ROOT/rendered.zshrc" > "$CASE_ROOT/components"
+  zsh -fc '
+    plugins=(git docker zsh-autosuggestions zsh-syntax-highlighting zsh-completions)
+    source "$1"
+    [[ "${(j: :)plugins}" == "git docker" ]]
+  ' -- "$CASE_ROOT/components"
 }
 
 case_test_plain_preset_is_ascii() {
@@ -832,6 +965,7 @@ run_appearance() {
   run_case test_environment_font_menu
   run_case test_preset_sources
   run_case test_common_config_identical
+  run_case test_disabled_plugins_are_removed
   run_case test_plain_preset_is_ascii
   run_case test_plain_preset_local_ascii_expansions
   run_case test_preset_reload
@@ -1027,7 +1161,9 @@ run_config() {
   run_case test_read_only_zshrc_mode_preserved
   run_case test_existing_p10k_mode_preserved
   run_case test_font_status_and_summary
+  run_case test_font_content_validation
   run_case test_download_failure_status
+  run_case test_retry_switch_source
 }
 
 run_gate() {
@@ -1036,6 +1172,7 @@ run_gate() {
   run_case test_unknown_and_conflicting_options
   run_case test_missing_dependencies
   run_case test_target_edges
+  run_case test_zsh_custom_from_config
   run_case test_authorization_before_mutations
   run_case test_consent_target_summary
 }

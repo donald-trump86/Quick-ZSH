@@ -164,9 +164,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/donald-trump86/Quick-ZSH
 | `--with-autosuggestions` / `--no-autosuggestions` | `ENABLE_AUTOSUGGESTIONS=1/0` | 默认启用历史建议 |
 | `--with-syntax-highlighting` / `--no-syntax-highlighting` | `ENABLE_SYNTAX_HIGHLIGHTING=1/0` | 默认启用语法高亮 |
 | `--with-completions` / `--no-completions` | `ENABLE_COMPLETIONS=1/0` | 默认启用扩展补全 |
-| `--plugins=<list>` | — | 逗号分隔：`autosuggestions,syntax-highlighting,completions`，也支持 `all` / `none` |
+| `--plugins=<list>` | — | 逗号分隔：`autosuggestions,syntax-highlighting,completions`，也支持 `all` / `none`；空列表会报错 |
 | `-f`, `--with-font` / `--no-font` | `INSTALL_FONT=1/0` | 默认 `0`；独立于 Plain / Pretty；只安装到运行脚本的机器 |
 | — | `GH_MIRROR_PREFIX` | 代理前缀，默认 `https://ghfast.top/` |
+| — | `ZSH_CUSTOM` | 自定义 Oh My Zsh 的 plugins/themes 安装目录；若现有 `~/.zshrc` 自行设置它，需先在环境里导出该目录再运行安装器 |
 | — | `NO_COLOR=1` | 关闭安装器的彩色输出 |
 | `-h`, `--help` | — | 查看完整选项及别名 |
 
@@ -203,7 +204,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/donald-trump86/Quick-ZSH
 
 原有的插件声明、注释、别名和其他用户配置会保留。脚本在 Oh My Zsh 初始化前插入自己的组件区块，将内置 `git` 和本次选中的插件合并到原列表并去重。例如，已有 `plugins=(git docker kubectl)` 时，`docker` 和 `kubectl` 会保留；禁用自动建议时，仅从最终加载列表中移除 `zsh-autosuggestions`。`--plugins=none` 只禁用本项目提供的三个可选插件，不清空用户自定义插件。禁用组件不会删除已下载目录。
 
-启用 Powerlevel10k 时默认应用所选 Plain / Pretty 预设。已有 `~/.p10k.zsh` 时，先要求整个安装的明确授权；授权后默认备份并应用所选预设。使用 `--keep-p10k` 或显式 `OVERWRITE_P10K=0` 会保留已有文件，结果属于自定义外观，不能宣称已应用标准预设。`--overwrite-p10k` 自身并不授权修改已有 `.zshrc`；若预设文件不存在则会创建。检测到目标为符号链接（含失效链接）、目录或其他非普通文件，以及 `ZDOTDIR` 与 `HOME` 不同时，安装器会拒绝接管且不会开始安装；即使提供 `--apply-preset` 也不绕过。现有用户配置、系统级启动文件仍可能覆盖最终外观，不保证任意自定义代码的实际效果。
+启用 Powerlevel10k 时默认应用所选 Plain / Pretty 预设。已有 `~/.p10k.zsh` 时，先要求整个安装的明确授权；授权后默认备份并应用所选预设。使用 `--keep-p10k` 或显式 `OVERWRITE_P10K=0` 会保留已有文件，结果属于自定义外观，不能宣称已应用标准预设。`--overwrite-p10k` 自身并不授权修改已有 `.zshrc`；若预设文件不存在则会创建。检测到目标为符号链接（含失效链接）、目录或其他非普通文件，以及 `ZDOTDIR` 与 `HOME` 不同时，安装器会拒绝接管且不会开始安装；即使提供 `--apply-preset` 也不绕过。若现有 `.zshrc` 设置 `ZSH_CUSTOM` 而环境里没有导出该变量，安装器也会在开始前拒绝继续。现有用户配置、系统级启动文件仍可能覆盖最终外观，不保证任意自定义代码的实际效果。
 
 运行 `bash install.sh`，在检测到备份后的操作菜单中选择 `Restore a configuration backup`，或直接执行：
 
@@ -264,6 +265,8 @@ zsh -n .p10k.zsh
 zsh -n .p10k-plain.zsh
 shellcheck --severity=warning install.sh tests/installer-contracts.sh tests/installer-integration.sh
 ```
+
+契约测试同时兼容 macOS 自带的 Bash 3.2，可用 `PATH=/bin:/usr/bin bash tests/installer-contracts.sh all` 验证。
 
 `tests/installer-integration.sh` 需要普通用户与可用 PTY，只能在 Linux CI 中运行；
 它与本仓库的 CI 结果都需实际执行后才能视为通过。

@@ -164,9 +164,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/donald-trump86/Quick-ZSH
 | `--with-autosuggestions` / `--no-autosuggestions` | `ENABLE_AUTOSUGGESTIONS=1/0` | History suggestions enabled by default |
 | `--with-syntax-highlighting` / `--no-syntax-highlighting` | `ENABLE_SYNTAX_HIGHLIGHTING=1/0` | Syntax highlighting enabled by default |
 | `--with-completions` / `--no-completions` | `ENABLE_COMPLETIONS=1/0` | Extended completions enabled by default |
-| `--plugins=<list>` | — | Comma-separated: `autosuggestions,syntax-highlighting,completions`; also accepts `all` / `none` |
+| `--plugins=<list>` | — | Comma-separated: `autosuggestions,syntax-highlighting,completions`; also accepts `all` / `none`; an empty list is an error |
 | `-f`, `--with-font` / `--no-font` | `INSTALL_FONT=1/0` | Defaults to `0`; independent of preset and only installs on the machine running the script |
 | — | `GH_MIRROR_PREFIX` | Proxy prefix; default `https://ghfast.top/` |
+| — | `ZSH_CUSTOM` | Custom Oh My Zsh plugins/themes directory; if the existing `~/.zshrc` sets it, export that directory before running the installer |
 | — | `NO_COLOR=1` | Disable colored installer output |
 | `-h`, `--help` | — | Show all options and aliases |
 
@@ -203,7 +204,7 @@ Only after consent for existing targets does the installer download or update co
 
 Existing plugin declarations, comments, aliases, and other user configuration are retained. A managed component block before Oh My Zsh initialization merges the built-in `git` and selected plugins into your list and removes duplicates. For example, `docker` and `kubectl` remain enabled if you already have `plugins=(git docker kubectl)`. Disabling autosuggestions only removes `zsh-autosuggestions` from the final loaded list. `--plugins=none` disables the three optional plugins provided by this project while retaining custom plugins. Disabling a component does not delete downloaded directories.
 
-Enabling Powerlevel10k applies the selected Plain or Pretty preset. If `~/.p10k.zsh` already exists, the whole installation first requires explicit consent; once authorized, the selected preset is applied by default and the previous file is backed up. Use `--keep-p10k` (or `OVERWRITE_P10K=0`) to retain the existing file instead: the result is then a custom appearance and is not reported as a standard preset. `--overwrite-p10k` alone does not authorize modifying an existing `~/.zshrc`. If the preset file does not exist, it is created. Targets that are symbolic links (including broken links), directories or other non-regular files, as well as a `ZDOTDIR` that differs from `HOME`, are refused and nothing is installed; `--apply-preset` does not override this. Existing user configuration, system startup files, or user code may still change the final appearance, so the actual effect of arbitrary custom code is not guaranteed.
+Enabling Powerlevel10k applies the selected Plain or Pretty preset. If `~/.p10k.zsh` already exists, the whole installation first requires explicit consent; once authorized, the selected preset is applied by default and the previous file is backed up. Use `--keep-p10k` (or `OVERWRITE_P10K=0`) to retain the existing file instead: the result is then a custom appearance and is not reported as a standard preset. `--overwrite-p10k` alone does not authorize modifying an existing `~/.zshrc`. If the preset file does not exist, it is created. Targets that are symbolic links (including broken links), directories or other non-regular files, as well as a `ZDOTDIR` that differs from `HOME`, are refused and nothing is installed; `--apply-preset` does not override this. The installer also refuses to start if the existing `~/.zshrc` sets `ZSH_CUSTOM` while that variable is not exported in the environment. Existing user configuration, system startup files, or user code may still change the final appearance, so the actual effect of arbitrary custom code is not guaranteed.
 
 Run `bash install.sh` and choose `Restore a configuration backup` from the action menu shown when backups exist, or run:
 
@@ -264,6 +265,8 @@ zsh -n .p10k.zsh
 zsh -n .p10k-plain.zsh
 shellcheck --severity=warning install.sh tests/installer-contracts.sh tests/installer-integration.sh
 ```
+
+The contract suite also supports the Bash 3.2 bundled with macOS; run `PATH=/bin:/usr/bin bash tests/installer-contracts.sh all` to verify.
 
 `tests/installer-integration.sh` requires an ordinary user and a usable PTY, so it runs only in
 the Linux CI; it and this repository's CI results count as verified only after actual execution.

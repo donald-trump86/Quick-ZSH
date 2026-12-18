@@ -272,6 +272,10 @@ parse_args() {
         local p
         local p_arr=()
         IFS=',' read -ra p_arr <<< "$plugins_arg"
+        if [[ ${#p_arr[@]} -eq 0 ]]; then
+          log_error "--plugins requires at least one plugin name."
+          exit 1
+        fi
         for p in "${p_arr[@]}"; do
           case "$p" in
             all)
@@ -575,6 +579,7 @@ select_action() {
     while true; do
       printf '[?] Enter choice [1-2] (Default: 1): '
       read -r choice < "$TTY_INPUT" || { log_error "Terminal input closed."; exit 1; }
+      choice="${choice//[[:space:]]/}"
       case "$choice" in
         ''|1) return 0 ;;
         2) RESTORE_BACKUP=1; return 0 ;;
@@ -606,6 +611,7 @@ restore_backup() {
   while [[ -z "$selected" ]]; do
     printf '[?] Select a backup (Default: cancel): '
     read -r choice < "$TTY_INPUT" || { log_error "Terminal input closed."; return 1; }
+    choice="${choice//[[:space:]]/}"
     [[ -n "$choice" && "$choice" != 0 ]] || return 0
     for ((index=0; index<${#backups[@]}; index++)); do
       [[ "$choice" == "$((index + 1))" ]] && selected="${backups[index]}"
@@ -632,11 +638,9 @@ restore_backup() {
 # System Detection & Dependency Preflight
 # ------------------------------------------------------------------------------
 detect_os() {
-  local os_type="unknown"
   local pkg_mgr="unknown"
 
   if [[ "$OSTYPE" == "darwin"* ]] || [[ "$(uname -s)" == "Darwin" ]]; then
-    os_type="macos"
     if command -v brew >/dev/null 2>&1; then
       pkg_mgr="brew"
     else
@@ -647,15 +651,12 @@ detect_os() {
     source /etc/os-release
     case "${ID:-}" in
       ubuntu|debian|kali|raspbian|linuxmint|pop)
-        os_type="debian"
         pkg_mgr="apt"
         ;;
       arch|manjaro|endeavouros|artix|garuda)
-        os_type="arch"
         pkg_mgr="pacman"
         ;;
       fedora|rhel|centos|rocky|almalinux|amzn)
-        os_type="rhel"
         if command -v dnf >/dev/null 2>&1; then
           pkg_mgr="dnf"
         else
@@ -663,25 +664,20 @@ detect_os() {
         fi
         ;;
       alpine)
-        os_type="alpine"
         pkg_mgr="apk"
         ;;
       opensuse*|sles)
-        os_type="suse"
         pkg_mgr="zypper"
         ;;
       *)
         case "${ID_LIKE:-}" in
           *debian*|*ubuntu*)
-            os_type="debian"
             pkg_mgr="apt"
             ;;
           *arch*)
-            os_type="arch"
             pkg_mgr="pacman"
             ;;
           *rhel*|*fedora*|*centos*)
-            os_type="rhel"
             if command -v dnf >/dev/null 2>&1; then
               pkg_mgr="dnf"
             else
@@ -689,24 +685,20 @@ detect_os() {
             fi
             ;;
           *)
-            os_type="linux"
             pkg_mgr="unknown"
             ;;
         esac
         ;;
     esac
   elif [[ -f /etc/arch-release ]]; then
-    os_type="arch"
     pkg_mgr="pacman"
   elif [[ -f /etc/debian_version ]]; then
-    os_type="debian"
     pkg_mgr="apt"
   elif [[ -f /etc/redhat-release ]]; then
-    os_type="rhel"
     pkg_mgr="dnf"
   fi
 
-  echo "$os_type:$pkg_mgr"
+  echo "$pkg_mgr"
 }
 
 dependency_install_hint() {
@@ -740,9 +732,8 @@ check_dependencies() {
   fi
 
   log_error "Missing required dependencies: ${missing_deps[*]}"
-  local detection pkg_mgr hint
-  detection="$(detect_os)"
-  pkg_mgr="${detection#*:}"
+  local pkg_mgr hint
+  pkg_mgr="$(detect_os)"
   hint="$(dependency_install_hint "$pkg_mgr" "${missing_deps[*]}")"
   if [[ -n "$hint" ]]; then
     log_error "Ask an administrator to install them, for example:"
@@ -758,8 +749,19 @@ check_dependencies() {
 # Read-only configuration and consent gates
 # ------------------------------------------------------------------------------
 check_configuration_targets() {
-  if [[ -n "${ZDOTDIR+x}" && "$ZDOTDIR" != "$HOME" ]]; then
-    log_error "ZDOTDIR differs from HOME; non-default configuration directories are not supported."
+  if [[ -n "${ZDOTDIR+x}" ]]; then
+    local normalized_zdotdir="$ZDOTDIR"
+    while [[ "$normalized_zdotdir" == */ ]]; do
+      normalized_zdotdir="${normalized_zdotdir%/}"
+    done
+    if [[ "$normalized_zdotdir" != "$HOME" ]]; then
+      log_error "ZDOTDIR differs from HOME; non-default configuration directories are not supported."
+      return 1
+    fi
+  fi
+  if [[ -z "${ZSH_CUSTOM:-}" && -f "$HOME/.zshrc" ]] &&
+     grep -Eq '^[[:space:]]*(export[[:space:]]+)?ZSH_CUSTOM=' "$HOME/.zshrc"; then
+    log_error "Existing .zshrc sets ZSH_CUSTOM. Export that directory as ZSH_CUSTOM before running the installer."
     return 1
   fi
 
@@ -783,15 +785,23 @@ check_configuration_targets() {
   done
 }
 
+keeps_existing_p10k() {
+  [[ "$1" == "$HOME/.p10k.zsh" && -f "$1" && "${OVERWRITE_P10K:-1}" == "0" ]]
+}
+
 authorize_configuration() {
   log_info "Configuration files to be created or modified:"
-  local target action consent=0
+  local target action consent=0 existing=0
   for target in "${CONFIG_TARGETS[@]}"; do
+    keeps_existing_p10k "$target" && continue
     action=create
-    [[ ! -f "$target" ]] || action=modify
+    if [[ -f "$target" ]]; then
+      action=modify
+      existing=1
+    fi
     printf '  %s: %s\n' "$action" "$target"
   done
-  if [[ ${#CONFIG_EXISTING[@]} -eq 0 ]]; then
+  if [[ "$existing" == "0" ]]; then
     CONFIG_AUTHORIZED=1
     return 0
   fi
@@ -1011,7 +1021,8 @@ EOF
   ' "$input" > "$staging/config" || return 1
 
   {
-    if [[ "$ENABLE_P10K" == "1" && "$PRESET" == pretty ]] && ! grep -q 'p10k-instant-prompt' "$staging/config"; then
+    if [[ "$ENABLE_P10K" == "1" && "$PRESET" == pretty ]] &&
+       ! grep -Eq '^[[:space:]]*[^[:space:]#].*p10k-instant-prompt' "$staging/config"; then
       cat <<'EOF'
 # >>> Quick-ZSH Instant Prompt >>>
 # Keep initialization that requires terminal input above this block.
@@ -1095,7 +1106,7 @@ prepare_configuration() {
   local planned=("${CONFIG_TARGETS[@]}")
   CONFIG_TARGETS=()
   for target in "${planned[@]}"; do
-    if [[ "$target" == "$HOME/.p10k.zsh" && -f "$target" && "${OVERWRITE_P10K:-1}" == 0 ]]; then
+    if keeps_existing_p10k "$target"; then
       CUSTOM_APPEARANCE=1
       log_info "Keeping existing custom appearance: $target"
       continue
@@ -1158,10 +1169,12 @@ apply_configuration() {
       CONFIG_STATUS=failed
       log_error "Configuration replacement failed for $target."
       local written missing
-      for written in "${CONFIG_WRITTEN[@]}"; do log_error "Written: $written"; done
+      if [[ ${#CONFIG_WRITTEN[@]} -gt 0 ]]; then
+        for written in "${CONFIG_WRITTEN[@]}"; do log_error "Written: $written"; done
+      fi
       for ((missing=0; missing<${#CONFIG_TARGETS[@]}; missing++)); do
         target="${CONFIG_TARGETS[missing]}"
-        if [[ ${CONFIG_WRITTEN[*]} != *"$target"* ]]; then log_error "Not written: $target"; fi
+        if [[ ${CONFIG_WRITTEN[*]:-} != *"$target"* ]]; then log_error "Not written: $target"; fi
         backup="${CONFIG_BACKUPS[missing]}"
         [[ -z "$backup" ]] || log_error "Restore $target from $backup if needed."
       done
@@ -1207,9 +1220,23 @@ install_fonts() {
     local encoded_font="${font// /%20}"
     local raw_url="${base_url}/${encoded_font}"
     local dest_path="${font_dir}/${font}"
+    local candidate
+    candidate="$(mktemp "${dest_path}.candidate.XXXXXX")" || return 1
+    TEMPORARY_PATHS+=("$candidate")
 
     log_info "Downloading ${font}..."
-    download_file "$raw_url" "$dest_path" || { log_error "Font download failed: $font"; return 1; }
+    if ! download_file "$raw_url" "$candidate"; then
+      log_error "Font download failed: $font"
+      rm -f "$candidate"
+      return 1
+    fi
+    if [[ ! -s "$candidate" ]] ||
+       [[ "$(od -An -tx1 -N4 "$candidate" | tr -d ' \n')" != "00010000" ]]; then
+      log_error "Font download is not a TrueType file: $font"
+      rm -f "$candidate"
+      return 1
+    fi
+    mv -f "$candidate" "$dest_path" || { log_error "Could not install font: $dest_path"; return 1; }
   done
 
   # Refresh font cache on Linux if fc-cache exists
@@ -1343,7 +1370,9 @@ print_summary() {
     printf ' No configuration files were applied.\n'
   fi
   local target backup index
-  for target in "${CONFIG_WRITTEN[@]}"; do printf '  written: %s\n' "$target"; done
+  if [[ ${#CONFIG_WRITTEN[@]} -gt 0 ]]; then
+    for target in "${CONFIG_WRITTEN[@]}"; do printf '  written: %s\n' "$target"; done
+  fi
   for ((index=0; index<${#CONFIG_TARGETS[@]}; index++)); do
     backup="${CONFIG_BACKUPS[index]:-}"
     [[ -z "$backup" ]] || printf '  backup: %s -> %s\n' "${CONFIG_TARGETS[index]}" "$backup"
