@@ -978,8 +978,8 @@ shell_fixture() {
   printf '#!/bin/sh\nexit 0\n' > "$CASE_ROOT/bin/zsh"
   printf '#!/bin/sh\nprintf "chsh:%%s\\n" "$*" >> "$TRACE"\nexit 1\n' > "$CASE_ROOT/bin/chsh"
   chmod +x "$CASE_ROOT/bin/zsh" "$CASE_ROOT/bin/chsh"
-  ln -s "$(command -v cat)" "$CASE_ROOT/bin/cat"
-  ln -s "$(command -v rm)" "$CASE_ROOT/bin/rm"
+  ln -s "$(builtin command -v cat)" "$CASE_ROOT/bin/cat"
+  ln -s "$(builtin command -v rm)" "$CASE_ROOT/bin/rm"
   PATH="$CASE_ROOT/bin"
   SHELL_TEST_LOGIN=/bin/bash
   SHELL_ALLOWED=1
